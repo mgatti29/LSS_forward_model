@@ -283,6 +283,18 @@ def test_native_and_nersc_pathways_give_identical_lightcones(tmp_path, name, so)
     assert np.all(chi_hi >= near[rows] - 1e-6) and np.all(chi <= far[rows] + 1e-6)
 
 
+@pytest.mark.parametrize("layout,so", [("native", False), ("native", True), ("nersc", False), ("nersc", True)])
+def test_parallel_lightcone_identical(tmp_path, layout, so):
+    """save_halocatalog(nproc > 1) writes the same catalogue and metadata as the serial path."""
+    sp, native, nersc = make_simulation(str(tmp_path), "w0wa", so=so)
+    sim = native if layout == "native" else nersc
+    serial, _ = build(sim, sp, str(tmp_path / "serial.parquet"))
+    parallel, _ = build(sim, sp, str(tmp_path / "parallel.parquet"), nproc=3)
+    assert serial.num_rows > 10000 and serial.equals(parallel)
+    assert (pq.ParquetFile(str(tmp_path / "serial.parquet")).metadata.metadata
+            == pq.ParquetFile(str(tmp_path / "parallel.parquet")).metadata.metadata)
+
+
 def test_package_file_behaviour_unchanged(tmp_path):
     """auto on a package z_values.txt equals the explicit file_Mpc convention."""
     sp, _, nersc = make_simulation(str(tmp_path), "w0wa")

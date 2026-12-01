@@ -30,6 +30,7 @@ __all__ = [
     "inverse_profile",
     "iter_IA_halo_sources",
     "make_halo_IA_numerator",
+    "make_halo_IA_numerators",
     "occupation",
     "pixelize_shapes",
     "populate_IA_halo_shell",
@@ -162,7 +163,7 @@ def recover_halo_ellipticity(data):
 # ------------------------------------------------
 
 def occupation(mass, target_count, f_sat, sigma=0.2, alpha=1.0, f_c=1.0,
-               virtual_log10_mass=None, virtual_count=None, cap=0.98):
+               virtual_log10_mass=None, virtual_count=None, cap=0.98, inverse=None):
     """Return central probabilities and mean satellite occupations.
 
     ``target_count`` is enforced in expectation. Centrals follow a softened
@@ -181,6 +182,10 @@ def occupation(mass, target_count, f_sat, sigma=0.2, alpha=1.0, f_c=1.0,
     the hosted count is capped at ``cap`` times that capacity and the remaining
     sources are unhosted (no IA; ``hosted_fraction`` < 1, ``metadata['capped']``).
     ``cap=None`` raises instead.
+
+    ``inverse`` (optional): ``mass`` then holds the distinct halo masses and
+    ``mass[inverse]`` the masses of all halos. The occupation is evaluated once
+    per distinct mass and returned per halo, with the same result.
     """
     mass = np.asarray(mass, dtype=float)
     if mass.ndim != 1 or np.any(~np.isfinite(mass) | (mass <= 0)):
@@ -199,8 +204,10 @@ def occupation(mass, target_count, f_sat, sigma=0.2, alpha=1.0, f_c=1.0,
     if virtual_log10_mass.shape != virtual_count.shape or np.any(virtual_count < 0):
         raise ValueError("virtual_log10_mass and virtual_count must match and be nonnegative")
 
+    n_halo = len(mass) if inverse is None else len(inverse)
+    inverse = slice(None) if inverse is None else inverse
     requested_count = target_count
-    capacity = f_c * (len(mass) + virtual_count.sum())
+    capacity = f_c * (n_halo + virtual_count.sum())
     capped = target_count > 0 and (1 - f_sat) * target_count >= capacity
     if capped:
         if cap is None:
@@ -212,7 +219,7 @@ def occupation(mass, target_count, f_sat, sigma=0.2, alpha=1.0, f_c=1.0,
         metadata = dict(log10_Mmin=None, A_sat=None, expected_central=0.0,
                         expected_satellite=0.0, target_count=0.0, f_sat=f_sat,
                         sigma_logM=sigma, alpha=alpha, f_c=f_c, hosted_fraction=1.0, capped=False)
-        return np.zeros(len(mass)), np.zeros(len(mass)), metadata
+        return np.zeros(n_halo), np.zeros(n_halo), metadata
 
     log10_mass = np.log10(mass)
 
@@ -220,18 +227,19 @@ def occupation(mass, target_count, f_sat, sigma=0.2, alpha=1.0, f_c=1.0,
         return f_c * ndtr(np.sqrt(2) * (log10_m - threshold) / sigma)
 
     def central_total(threshold):
-        return (central_probability(log10_mass, threshold).sum()
+        return (central_probability(log10_mass, threshold)[inverse].sum()
                 + np.sum(virtual_count * central_probability(virtual_log10_mass, threshold)))
 
     # Solve M_min so that the expected central abundance closes exactly.
     lowest = min(log10_mass.min(), virtual_log10_mass.min()) if len(virtual_count) else log10_mass.min()
     threshold = brentq(lambda value: central_total(value) - expected_central,
                        lowest - 40 * sigma, log10_mass.max() + 40 * sigma, xtol=1e-12)
-    central = central_probability(log10_mass, threshold)
+    probability = central_probability(log10_mass, threshold)
+    central = probability[inverse]
     central_virtual = virtual_count * central_probability(virtual_log10_mass, threshold)
 
     # Normalize the satellite power law independently to the requested fraction.
-    satellite_shape = central * 10 ** (alpha * (log10_mass - threshold))
+    satellite_shape = (probability * 10 ** (alpha * (log10_mass - threshold)))[inverse]
     satellite_shape_virtual = central_virtual * 10 ** (alpha * (virtual_log10_mass - threshold))
     normalisation = satellite_shape.sum() + satellite_shape_virtual.sum()
     amplitude = expected_satellite / normalisation if expected_satellite else 0.0
@@ -595,9 +603,34 @@ def concentration_200c(mass, redshift, cosmology, *, sigma8, ns):
 # End-to-end halo population
 # --------------------------
 
+def _eligible_IA_hosts(halos, shell_index=None):
+    """Eligible hosts of one shell and the quantities every population of the shell shares (distinct masses,
+    footprint pixels, filled in by populate_IA_halo_shell)."""
+    required = {"M", "z", "ra", "dec", "host_e1", "host_e2", "shape_valid"}
+    missing = required.difference(halos)
+    if missing:
+        raise KeyError(f"Halo shell is missing required fields: {sorted(missing)}")
+    valid = (np.asarray(halos["shape_valid"], bool) & np.isfinite(halos["M"])
+             & (np.asarray(halos["M"]) > 0) & np.isfinite(halos["z"])
+             & np.isfinite(halos["ra"]) & np.isfinite(halos["dec"])
+             & np.isfinite(halos["host_e1"]) & np.isfinite(halos["host_e2"]))
+    halos = {name: np.asarray(value)[valid] for name, value in halos.items()}
+    if not len(halos["z"]):
+        raise ValueError(f"No eligible IA hosts in shell {shell_index}")
+    halos.setdefault("catalogue_index", np.arange(len(halos["z"])))
+    mass = halos["M_SO"] if "M_SO" in halos else halos["M"]
+    # catalogue masses are quantised (uint16 log M): the occupation is evaluated once per distinct mass.
+    # Continuous masses (a subsample with mostly distinct values) skip it.
+    sample = mass[::max(1, len(mass)//100000)]
+    if len(np.unique(sample)) > len(sample)//2:
+        return halos, dict(mass=mass, distinct=mass, inverse=None)
+    distinct, inverse = np.unique(mass, return_inverse=True)
+    return halos, dict(mass=mass, distinct=distinct, inverse=inverse)
+
+
 def populate_IA_halo_shell(halos, target_count, model_parameters, cosmo_bundle,
                            sims_parameters, rng, shell_index=None, quarter_turns=0,
-                           position_ellipticity_scale=1.0, virtual=None, footprint=None):
+                           position_ellipticity_scale=1.0, virtual=None, footprint=None, shared=None):
     """Populate one halo shell without retaining any other shell in memory.
 
     ``virtual`` is an optional (log10_mass, count) pair of halos below the
@@ -612,33 +645,26 @@ def populate_IA_halo_shell(halos, target_count, model_parameters, cosmo_bundle,
     share of the shell's hosted sources that lie in the footprint, which
     make_halo_IA_numerator uses to recover the full-sky source density.
     The footprint refers to positions before ``quarter_turns``.
-    """
-    required = {"M", "z", "ra", "dec", "host_e1", "host_e2", "shape_valid"}
-    missing = required.difference(halos)
-    if missing:
-        raise KeyError(f"Halo shell is missing required fields: {sorted(missing)}")
-    valid = (np.asarray(halos["shape_valid"], bool) & np.isfinite(halos["M"])
-             & (np.asarray(halos["M"]) > 0) & np.isfinite(halos["z"])
-             & np.isfinite(halos["ra"]) & np.isfinite(halos["dec"])
-             & np.isfinite(halos["host_e1"]) & np.isfinite(halos["host_e2"]))
-    halos = {name: np.asarray(value)[valid] for name, value in halos.items()}
-    if not len(halos["z"]):
-        raise ValueError(f"No eligible IA hosts in shell {shell_index}")
 
-    mass = halos["M_SO"] if "M_SO" in halos else halos["M"]
+    ``shared`` (optional): ``(halos, shared) = _eligible_IA_hosts(halos)``,
+    computed once when several populations are drawn from the same shell.
+    """
+    halos, shared = _eligible_IA_hosts(halos, shell_index) if shared is None else (halos, shared)
+    mass = shared["mass"]
     population = model_parameters["population"]
     virtual_log10_mass, virtual_count = (None, None) if virtual is None else virtual
     central, satellite, metadata = occupation(
-        mass, target_count, population["f_sat"], population["sigma_logM"],
+        shared["distinct"], target_count, population["f_sat"], population["sigma_logM"],
         population["alpha"], population["f_c"],
-        virtual_log10_mass=virtual_log10_mass, virtual_count=virtual_count)
+        virtual_log10_mass=virtual_log10_mass, virtual_count=virtual_count, inverse=shared["inverse"])
     cosmology = cosmo_bundle["cosmo_astropy"]
 
     footprint_fraction = 1.0
     if footprint is not None:
-        halos.setdefault("catalogue_index", np.arange(len(mass)))
-        keep = np.asarray(footprint, bool)[hp.ang2pix(hp.npix2nside(len(footprint)), halos["ra"], halos["dec"],
-                                                     lonlat=True)]
+        nside = hp.npix2nside(len(footprint))
+        if nside not in shared:
+            shared[nside] = hp.ang2pix(nside, halos["ra"], halos["dec"], lonlat=True)
+        keep = np.asarray(footprint, bool)[shared[nside]]
         expected = central.sum() + satellite.sum()
         footprint_fraction = float((central[keep].sum() + satellite[keep].sum())/expected) if expected > 0 else 1.0
         halos = {name: value[keep] for name, value in halos.items()}
@@ -665,7 +691,7 @@ def populate_IA_halo_shell(halos, target_count, model_parameters, cosmo_bundle,
         quarter_turns=quarter_turns, position_ellipticity_scale=position_ellipticity_scale,
         central_host=central_host, satellite_count=satellite_count)
     source_host = sources.pop("host_batch_index")
-    catalogue_index = halos.get("catalogue_index", np.arange(len(mass)))
+    catalogue_index = halos["catalogue_index"]
     ia_unit = sources["central_unit"] + sources["satellite_unit"]
     batch = dict(ra_deg=sources["ra_deg"], dec_deg=sources["dec_deg"],
                  redshift=sources["redshift"], is_central=sources["is_central"],
@@ -916,6 +942,29 @@ def _populate_catalog_shell(job):
         position_ellipticity_scale=st["position_ellipticity_scale"], virtual=virtual, footprint=st["footprint"])
 
 
+def _IA_shell_jobs(catalog_max_redshift, total_number_counts, nz_redshift, nz, shells_info):
+    """[(shell_index, lower, upper, target_count)] of the shells overlapping the halo catalogue and the target
+    n(z), and the maximum model redshift."""
+    nz_redshift, nz = np.asarray(nz_redshift, float), np.asarray(nz, float)
+    support = np.isfinite(nz_redshift) & np.isfinite(nz) & (nz > 0)
+    if not np.any(support):
+        raise ValueError("The target n(z) has no positive finite support")
+    target_max = np.max(nz_redshift[support])
+    model_max = min(catalog_max_redshift, target_max)
+    z_near = np.asarray(shells_info["z_near"], float)[::-1]
+    z_far = np.asarray(shells_info["z_far"], float)[::-1]
+    jobs = []
+    for shell_index, (lower, upper) in enumerate(zip(z_near, z_far)):
+        lower, upper = max(0.0, lower), min(upper, model_max)
+        if upper <= lower:
+            continue
+        target_count = expected_counts_in_redshift_bins(
+            [lower, upper], nz_redshift, nz, total_number_counts,
+            normalization_bounds=(0.0, target_max))[0]
+        jobs.append((shell_index, lower, upper, target_count))
+    return jobs, model_max
+
+
 def iter_IA_halo_sources(path_halo_cat, sims_parameters, halo_catalog_log10mass_cut,
                           total_number_counts, nz_redshift, nz, shells_info,
                           model_parameters, cosmo_bundle, seed=913603, quarter_turns=0,
@@ -937,30 +986,14 @@ def iter_IA_halo_sources(path_halo_cat, sims_parameters, halo_catalog_log10mass_
     processes, each shell with its own stream seeded by (seed, shell index),
     so the result does not depend on nproc.
     """
-    nz_redshift, nz = np.asarray(nz_redshift, float), np.asarray(nz, float)
-    support = np.isfinite(nz_redshift) & np.isfinite(nz) & (nz > 0)
-    if not np.any(support):
-        raise ValueError("The target n(z) has no positive finite support")
-    target_max = np.max(nz_redshift[support])
-    model_max = min(_halo_catalog_max_redshift(path_halo_cat), target_max)
-    z_near = np.asarray(shells_info["z_near"], float)[::-1]
-    z_far = np.asarray(shells_info["z_far"], float)[::-1]
+    jobs, model_max = _IA_shell_jobs(_halo_catalog_max_redshift(path_halo_cat), total_number_counts,
+                                     nz_redshift, nz, shells_info)
     _SHELL_STATE.clear()
     _SHELL_STATE.update(path_halo_cat=path_halo_cat, log10_mass_cut=halo_catalog_log10mass_cut,
                         model_max=model_max, virtual_halos=virtual_halos, cosmo_bundle=cosmo_bundle,
                         model_parameters=model_parameters, sims_parameters=sims_parameters,
                         quarter_turns=quarter_turns, position_ellipticity_scale=position_ellipticity_scale,
                         footprint=footprint, seed=seed)
-
-    jobs = []
-    for shell_index, (lower, upper) in enumerate(zip(z_near, z_far)):
-        lower, upper = max(0.0, lower), min(upper, model_max)
-        if upper <= lower:
-            continue
-        target_count = expected_counts_in_redshift_bins(
-            [lower, upper], nz_redshift, nz, total_number_counts,
-            normalization_bounds=(0.0, target_max))[0]
-        jobs.append((shell_index, lower, upper, target_count))
 
     if nproc is None:
         rng = np.random.default_rng(seed)
@@ -978,8 +1011,8 @@ def iter_IA_halo_sources(path_halo_cat, sims_parameters, halo_catalog_log10mass_
                for _, lower, upper, _ in jobs]
     concentration_200c(np.array([1e13]), np.array([0.5]), cosmo_bundle["cosmo_astropy"],
                        sigma8=sims_parameters["sigma_8"], ns=sims_parameters["n_s"])
-    import multiprocessing
-    with multiprocessing.get_context("fork").Pool(max(1, min(nproc, len(jobs)))) as pool:
+    from .maps import fork_pool    # local: maps imports this module
+    with fork_pool(max(1, min(nproc, len(jobs)))) as pool:
         for shell_index, batch in pool.imap(_populate_catalog_shell,
                                             [job + (None, v) for job, v in zip(jobs, virtual)]):
             if batch is not None:
@@ -1093,6 +1126,64 @@ def build_halo_ia_maps(model_objects, density, ia_parameters, nside):
 # Halo IA signal for the mock shear maps
 # --------------------------------------
 
+def _bin_cumulative(ngal_glass, bin_counts):
+    """Cumulative p(t | shell) proportional to N_t n_t(z_shell) of the tomographic split (None: no split)."""
+    if bin_counts is None:
+        return None
+    counts_per_shell = (ngal_glass/ngal_glass.sum(1, keepdims=True))*np.asarray(bin_counts, dtype=float)[:, None]
+    cumulative = np.cumsum(counts_per_shell, axis=0)
+    return cumulative/np.where(cumulative[-1] > 0, cumulative[-1], 1.)
+
+
+def _add_IA_shell(total, objects, i, ia, density, ngal_glass, cumulative, rng, nside_maps, orientation_rng=None):
+    """Add the model sources of shell i to total = (Re numerator, Im numerator, numerator_sq), each (ntomo*npix,),
+    see make_halo_IA_numerator.  rng draws the bin assignment (consumed shell by shell, in shell order)."""
+    ntomo, npix = len(ngal_glass), hp.nside2npix(nside_maps)
+    ra = np.asarray(objects['ra_deg'], float)
+    dec = np.asarray(objects['dec_deg'], float)
+    central = np.asarray(objects['is_central'], dtype=bool)
+
+    # IA marks, as in build_halo_ia_maps: A ((1+z)/1.67)^eta (1 + b delta) u
+    evolution = (1 + np.asarray(objects['redshift'], float))/1.67
+    amplitude = np.where(central, ia['A_c']*evolution**ia['eta_c'], ia['A_s']*evolution**ia['eta_s'])
+    if ia['b_c'] != 0 or ia['b_s'] != 0:
+        delta = hp.get_interp_val(density[i], ra, dec, lonlat=True)
+        amplitude = amplitude*(1 + np.where(central, ia['b_c'], ia['b_s'])*delta)
+    # PACKAGE_IA_SIGN: the halo shapes (project_inertia_tensor) have the opposite E-mode sign to the
+    # lensing shear of make_WL_sample / make_BFD_sample (-gamma_GLASS); flip so that A_c, A_s > 0 are
+    # physical (radial) alignments, like NLA A_IA > 0 (des_decade_run/prior_tests/sign_check.py,
+    # gower_gi_calibration.py)
+    marks = PACKAGE_IA_SIGN*amplitude*(np.asarray(objects['e1']) + 1j*np.asarray(objects['e2']))
+    pixel = hp.ang2pix(nside_maps, ra, dec, lonlat=True)
+    if cumulative is not None:
+        source_bin = np.sum(rng.random(len(pixel))[None, :] > cumulative[:-1, i][:, None], axis=0)
+    if orientation_rng is not None:
+        marks = marks*np.exp(2j*np.pi*orientation_rng.random(len(marks)))
+    # survey sources per model source in this shell (virtual halos: unhosted, no IA)
+    hosted = objects.get('hosted_fraction')
+    hosted_fraction = 1. if hosted is None else float(np.mean(np.asarray(hosted, float)))
+    # sources drawn only in a footprint (populate_IA_halo_shell(footprint=...)): full-sky density
+    in_footprint = objects.get('footprint_fraction')
+    if in_footprint is not None:
+        hosted_fraction *= float(np.mean(np.asarray(in_footprint, float)))
+
+    # weight of a model source of bin t: ngal_glass[t, i] / Nbar_ti, Nbar_ti = n_model / hosted_fraction / npix
+    n_model = np.full(ntomo, len(pixel)) if cumulative is None else np.bincount(source_bin, minlength=ntomo)
+    weight_bin = np.where((ngal_glass[:, i] > 0) & (n_model > 0),
+                          ngal_glass[:, i]*hosted_fraction*npix/np.maximum(n_model, 1), 0.)
+    if cumulative is None:
+        parts = [(tomo*npix + pixel, weight_bin[tomo], marks) for tomo in np.flatnonzero(weight_bin)]
+    else:
+        keep = weight_bin[source_bin] > 0
+        parts = [(source_bin[keep]*npix + pixel[keep], weight_bin[source_bin[keep]], marks[keep])]
+    # np.add.at sums in source order, like one bincount over all shells (same result)
+    for index, weight, mark in parts:
+        value = weight*mark
+        np.add.at(total[0], index, value.real)
+        np.add.at(total[1], index, value.imag)
+        np.add.at(total[2], index, weight**2*np.abs(mark)**2)
+
+
 def make_halo_IA_numerator(model_objects, ia_parameters, density, ngal_glass, nside_maps,
                            bin_counts=None, seed=0, random_orientation=False, orientation_seed=None):
     """
@@ -1159,88 +1250,22 @@ def make_halo_IA_numerator(model_objects, ia_parameters, density, ngal_glass, ns
         raise ValueError('density and ngal_glass must have the same number of shells')
 
     shell_index = np.asarray(model_objects['shell_index'])
-    is_central = np.asarray(model_objects['is_central'], dtype=bool)
-    ia = ia_parameters['ia']
     rng = np.random.default_rng(seed)
-    orientation_rng = np.random.default_rng(orientation_seed)
-
-    # the tomographic split of the model sources: p(t | shell) proportional to N_t n_t(z_shell)
-    if bin_counts is not None:
-        counts_per_shell = (ngal_glass/ngal_glass.sum(1, keepdims=True))*np.asarray(bin_counts, dtype=float)[:, None]
-        cumulative = np.cumsum(counts_per_shell, axis=0)
-        cumulative = cumulative/np.where(cumulative[-1] > 0, cumulative[-1], 1.)
+    orientation_rng = np.random.default_rng(orientation_seed) if random_orientation else None
+    cumulative = _bin_cumulative(ngal_glass, bin_counts)
 
     # one shell at a time (sources are stored in shell order), to keep the memory low
     ordered = np.all(shell_index[1:] >= shell_index[:-1])
-    # per source: index tomo * npix + pixel and the weighted marks; one bincount over all shells at the end
-    index_parts, mark_parts, mark_sq_parts = [], [], []
+    total = np.zeros((3, ntomo*npix))
     for i in np.unique(shell_index):
         if ordered:
             rows = slice(np.searchsorted(shell_index, i, side='left'), np.searchsorted(shell_index, i, side='right'))
         else:
             rows = np.flatnonzero(shell_index == i)
-        ra = np.asarray(model_objects['ra_deg'][rows], float)
-        dec = np.asarray(model_objects['dec_deg'][rows], float)
-        central = is_central[rows]
-
-        # IA marks, as in build_halo_ia_maps: A ((1+z)/1.67)^eta (1 + b delta) u
-        evolution = (1 + np.asarray(model_objects['redshift'][rows], float))/1.67
-        amplitude = np.where(central, ia['A_c']*evolution**ia['eta_c'], ia['A_s']*evolution**ia['eta_s'])
-        if ia['b_c'] != 0 or ia['b_s'] != 0:
-            delta = hp.get_interp_val(density[i], ra, dec, lonlat=True)
-            amplitude = amplitude*(1 + np.where(central, ia['b_c'], ia['b_s'])*delta)
-        # PACKAGE_IA_SIGN: the halo shapes (project_inertia_tensor) have the opposite E-mode sign to the
-        # lensing shear of make_WL_sample / make_BFD_sample (-gamma_GLASS); flip so that A_c, A_s > 0 are
-        # physical (radial) alignments, like NLA A_IA > 0 (des_decade_run/prior_tests/sign_check.py,
-        # gower_gi_calibration.py)
-        marks = PACKAGE_IA_SIGN*amplitude*(np.asarray(model_objects['e1'][rows])
-                                           + 1j*np.asarray(model_objects['e2'][rows]))
-        pixel = hp.ang2pix(nside_maps, ra, dec, lonlat=True)
-        if bin_counts is not None:
-            source_bin = np.sum(rng.random(len(pixel))[None, :] > cumulative[:-1, i][:, None], axis=0)
-        if random_orientation:
-            marks = marks*np.exp(2j*np.pi*orientation_rng.random(len(marks)))
-        # survey sources per model source in this shell (virtual halos: unhosted, no IA)
-        hosted = model_objects.get('hosted_fraction')
-        hosted_fraction = 1. if hosted is None else float(np.mean(np.asarray(hosted[rows], float)))
-        # sources drawn only in a footprint (populate_IA_halo_shell(footprint=...)): full-sky density
-        in_footprint = model_objects.get('footprint_fraction')
-        if in_footprint is not None:
-            hosted_fraction *= float(np.mean(np.asarray(in_footprint[rows], float)))
-
-        # weight of a model source of bin t: ngal_glass[t, i] / Nbar_ti, Nbar_ti = n_model / hosted_fraction / npix
-        if bin_counts is None:
-            n_model = np.full(ntomo, len(pixel))
-        else:
-            n_model = np.bincount(source_bin, minlength=ntomo)
-        weight_bin = np.where((ngal_glass[:, i] > 0) & (n_model > 0),
-                              ngal_glass[:, i]*hosted_fraction*npix/np.maximum(n_model, 1), 0.)
-        if bin_counts is None:
-            for tomo in np.flatnonzero(weight_bin):
-                index_parts.append(tomo*npix + pixel)
-                mark_parts.append(weight_bin[tomo]*marks)
-                mark_sq_parts.append(weight_bin[tomo]**2*np.abs(marks)**2)
-        else:
-            weight = weight_bin[source_bin]
-            keep = weight > 0
-            index_parts.append(source_bin[keep]*npix + pixel[keep])
-            mark_parts.append(weight[keep]*marks[keep])
-            mark_sq_parts.append(weight[keep]**2*np.abs(marks[keep])**2)
-
-    if index_parts:
-        index = np.concatenate(index_parts)
-        del index_parts
-        mark = np.concatenate(mark_parts)
-        del mark_parts
-        numerator = (np.bincount(index, weights=mark.real, minlength=ntomo*npix)
-                     + 1j*np.bincount(index, weights=mark.imag, minlength=ntomo*npix)).reshape(ntomo, npix)
-        del mark
-        numerator_sq = np.bincount(index, weights=np.concatenate(mark_sq_parts),
-                                   minlength=ntomo*npix).reshape(ntomo, npix)
-        del index, mark_sq_parts
-    else:
-        numerator = np.zeros((ntomo, npix), dtype=np.complex128)
-        numerator_sq = np.zeros((ntomo, npix))
+        _add_IA_shell(total, {name: value[rows] for name, value in model_objects.items()}, i, ia_parameters['ia'],
+                      density, ngal_glass, cumulative, rng, nside_maps, orientation_rng)
+    numerator = (total[0] + 1j*total[1]).reshape(ntomo, npix)
+    numerator_sq = total[2].reshape(ntomo, npix)
 
     # shells beyond the halo lightcone (or without model sources) get no IA
     no_sources = np.ones(nshell, dtype=bool)
@@ -1249,3 +1274,95 @@ def make_halo_IA_numerator(model_objects, ia_parameters, density, ngal_glass, ns
     if np.any(weight_without_IA > 0.01):
         print('halo IA: fraction of n(z) in shells without model sources:', np.round(weight_without_IA, 3))
     return {'numerator': numerator, 'numerator_sq': numerator_sq}
+
+
+_TARGET_STATE = {}
+
+
+def _IA_target_group(group):
+    """Worker of make_halo_IA_numerators: every target of GROUP, reading each halo shell once."""
+    st = _TARGET_STATE
+    totals, rngs, n_sources = {}, {}, {}
+    for k in group:
+        t = st["targets"][k]
+        totals[k] = np.zeros((3, len(t["ngal_glass"])*hp.nside2npix(st["nside_maps"])))
+        rngs[k], n_sources[k] = np.random.default_rng(t.get("bin_seed", 0)), 0
+    for shell_index in sorted(set().union(*[st["jobs"][k] for k in group])):
+        users = [k for k in group if shell_index in st["jobs"][k]]
+        # union of the targets' intervals (they differ when the n(z) supports differ); selected per target below
+        halos = _load_IA_halo_shell(st["path_halo_cat"], shell_index, st["log10_mass_cut"],
+                                    lower_redshift=min(st["jobs"][k][shell_index][0] for k in users),
+                                    upper_redshift=max(st["jobs"][k][shell_index][1] for k in users))
+        hosts = {}
+        for k in users:
+            t = st["targets"][k]
+            lower, upper, target_count = st["jobs"][k][shell_index]
+            if (lower, upper) not in hosts:
+                inside = (halos["z"] >= lower) & (halos["z"] < upper) & (halos["z"] <= st["model_max"][k])
+                hosts[(lower, upper)] = (_eligible_IA_hosts({name: value[inside] for name, value in halos.items()},
+                                                            shell_index) if inside.any() else None)
+            if hosts[(lower, upper)] is None:
+                if target_count > 0:
+                    raise ValueError(f"No eligible IA hosts in shell {shell_index}")
+                continue
+            batch = populate_IA_halo_shell(
+                hosts[(lower, upper)][0], target_count, t["model_parameters"], st["cosmo_bundle"],
+                st["sims_parameters"], np.random.default_rng([t["seed"], shell_index]), shell_index=shell_index,
+                quarter_turns=t.get("quarter_turns", 0),
+                position_ellipticity_scale=t.get("position_ellipticity_scale", 1.0),
+                virtual=st["virtual"].get((lower, upper)), footprint=t.get("footprint"),
+                shared=hosts[(lower, upper)][1])
+            if len(batch["redshift"]):
+                _add_IA_shell(totals[k], batch, shell_index, t["ia_parameters"]["ia"], st["density"],
+                              np.asarray(t["ngal_glass"], float), st["cumulative"][k], rngs[k], st["nside_maps"])
+                n_sources[k] += len(batch["redshift"])
+    npix = hp.nside2npix(st["nside_maps"])
+    return [(k, {"numerator": (totals[k][0] + 1j*totals[k][1]).reshape(-1, npix),
+                 "numerator_sq": totals[k][2].reshape(-1, npix), "n_sources": n_sources[k]}) for k in group]
+
+
+def make_halo_IA_numerators(targets, path_halo_cat, sims_parameters, halo_catalog_log10mass_cut, shells_info,
+                            cosmo_bundle, nside_maps, density=None, virtual_halos=True, groups=None, nproc=1):
+    """Halo-IA numerators of many populations of one halo catalogue: populate_IA_halo_shell per shell (seed
+    (seed, shell), as iter_IA_halo_sources with nproc) followed by make_halo_IA_numerator, for every target,
+    without storing the sources.  Same result as these two calls target by target.
+
+    targets: list of dicts with the arguments of those calls: total_number_counts, nz_redshift, nz,
+        model_parameters, ia_parameters, ngal_glass, seed, and optionally bin_counts, bin_seed (the `seed` of
+        make_halo_IA_numerator), footprint, quarter_turns, position_ellipticity_scale.
+    groups: lists of target indices; the targets of a group are made together in one process, reading each
+        halo shell once and sharing its host preparation.  Default: one group per target.
+    nproc: forked processes working on the groups.
+    Yields (target index, {'numerator', 'numerator_sq', 'n_sources'}) as the groups finish.
+    """
+    max_redshift = _halo_catalog_max_redshift(path_halo_cat)
+    jobs, model_max = [], []
+    for t in targets:
+        shell_jobs, model_max_t = _IA_shell_jobs(max_redshift, t["total_number_counts"], t["nz_redshift"], t["nz"],
+                                                 shells_info)
+        jobs.append({job[0]: job[1:] for job in shell_jobs})
+        model_max.append(model_max_t)
+    # CAMB / OpenMP (CCL mass function) and caches (concentration grid) before forking, as iter_IA_halo_sources
+    mass_def = "200c" if "log_M200c_SO" in pq.ParquetFile(path_halo_cat).schema_arrow.names else "fof"
+    virtual = {}
+    for lower, upper, _ in (job for shell_jobs in jobs for job in shell_jobs.values()):
+        if virtual_halos and (lower, upper) not in virtual:
+            virtual[(lower, upper)] = virtual_halo_counts(cosmo_bundle["cosmo_pyccl"], lower, upper,
+                                                          halo_catalog_log10mass_cut, mass_def=mass_def)
+    concentration_200c(np.array([1e13]), np.array([0.5]), cosmo_bundle["cosmo_astropy"],
+                       sigma8=sims_parameters["sigma_8"], ns=sims_parameters["n_s"])
+    _TARGET_STATE.clear()
+    _TARGET_STATE.update(targets=targets, jobs=jobs, model_max=model_max, virtual=virtual, density=density,
+                         path_halo_cat=path_halo_cat, log10_mass_cut=halo_catalog_log10mass_cut,
+                         cosmo_bundle=cosmo_bundle, sims_parameters=sims_parameters, nside_maps=nside_maps,
+                         cumulative=[_bin_cumulative(np.asarray(t["ngal_glass"], float), t.get("bin_counts"))
+                                     for t in targets])
+    groups = [[k] for k in range(len(targets))] if groups is None else groups
+    if nproc == 1:
+        for group in groups:
+            yield from _IA_target_group(group)
+        return
+    from .maps import fork_pool    # local: maps imports this module
+    with fork_pool(min(nproc, len(groups))) as pool:
+        for out in pool.imap_unordered(_IA_target_group, groups):
+            yield from out

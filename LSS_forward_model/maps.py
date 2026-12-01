@@ -7,19 +7,22 @@ import healpy as hp
 import pyccl as ccl
 import frogress
 import os
+import multiprocessing
 from typing import Dict, Mapping, Iterable, Optional, Tuple
 import camb
 from cosmology import Cosmology
 import copy
 from .halos import *
 import BaryonForge as bfn
+from BaryonForge.Runners.HealpixRunner import regrid_pixels_hpix
+from scipy.interpolate import CubicSpline
 import copy
 
 
 
 ParamSpec = Iterable[float]  # (low, high, scale)
 
-def add_shells(camb_pars,nside_maps = 1024,missing_shells = None):
+def add_shells(camb_pars,nside_maps = 1024,missing_shells = None,seed = None):
 
     """
     Build CAMB source windows from the given shells, compute their C_ell,
@@ -34,6 +37,8 @@ def add_shells(camb_pars,nside_maps = 1024,missing_shells = None):
         HEALPix Nside for the output maps.
     missing_shells : sequence of (z, W, _)
         Each entry provides the redshift grid and weights for one shell.
+    seed : int or None
+        Seed of the realization (None: unseeded, not reproducible).
 
     Notes
     -----
@@ -88,7 +93,7 @@ def add_shells(camb_pars,nside_maps = 1024,missing_shells = None):
     cls = glass.discretized_cls(cc, nside=nside_maps, lmax=lmax, ncorr=3)
     fields = glass.gaussian_fields(missing_shells)
     
-    matter = glass.generate(fields, cls, nside_maps, ncorr=3)
+    matter = glass.generate(fields, cls, nside_maps, ncorr=3, rng=np.random.default_rng(seed))
     maps = list(matter)        # length 15, one HEALPix map per shell
     return maps
 
@@ -1110,6 +1115,19 @@ def load_and_baryonify_gower_st_shells(
     return density, label_baryonification
 
 
+def baryonforge_cosmology(cosmo_pyccl, sims_parameters):
+    """The CCL cosmology and the cosmology dict of BaryonForge. Its two-halo term requires a linear-P(k) CCL
+    cosmology (cosmology.read_sims_params builds a CAMB/Mead2020 one): same parameters and configuration,
+    matter_power_spectrum='linear'."""
+    if cosmo_pyccl._config_init_kwargs.get('matter_power_spectrum') != 'linear':
+        cosmo_pyccl = ccl.Cosmology(**{**cosmo_pyccl._params_init_kwargs, **cosmo_pyccl._config_init_kwargs,
+                                       'matter_power_spectrum': 'linear'})
+    cdict = {"w0": sims_parameters["w0"], "wa": sims_parameters["wa"], "Omega_m": sims_parameters["Omega_m"],
+             "sigma8": sims_parameters["sigma_8"], "h": sims_parameters["h"], "n_s": sims_parameters["n_s"],
+             "Omega_b": sims_parameters["Omega_b"], "dark_energy_model": "ppf"}
+    return cosmo_pyccl, cdict
+
+
 def make_tsz_and_baryonified_density(
     path_simulation: str,
     sims_parameters: dict,
@@ -1137,27 +1155,13 @@ def make_tsz_and_baryonified_density(
     tsz file:  path_simulation + f"/tsz_{nside_maps}.npy"
     dens file: path_simulation + f"/density_b_{nside_maps}_{noise_rel}.npy"
     """
-    # BaryonForge's two-halo term requires a linear-P(k) CCL cosmology (cosmology.read_sims_params now builds a
-    # CAMB/Mead2020 one): same parameters and configuration, matter_power_spectrum='linear'
-    if cosmo_pyccl._config_init_kwargs.get('matter_power_spectrum') != 'linear':
-        cosmo_pyccl = ccl.Cosmology(**{**cosmo_pyccl._params_init_kwargs, **cosmo_pyccl._config_init_kwargs,
-                                       'matter_power_spectrum': 'linear'})
+    cosmo_pyccl, cdict = baryonforge_cosmology(cosmo_pyccl, sims_parameters)
   
     # ---------- tSZ ----------
     if do_tSZ:
         if not os.path.exists(tsz_path):
             print ('creating a tSZ map --')
             mask = (halos['M'] > 10**min_mass)
-            cdict = {
-                "w0": sims_parameters["w0"],
-                "wa": sims_parameters["wa"],
-                "Omega_m": sims_parameters["Omega_m"],
-                "sigma8": sims_parameters["sigma_8"],
-                "h": sims_parameters["h"],
-                "n_s": sims_parameters["n_s"],
-                "w0": sims_parameters["w0"],
-                "Omega_b": sims_parameters["Omega_b"],"dark_energy_model": "ppf" 
-            }
     
             halos_ = bfn.utils.HaloLightConeCatalog(
                 halos["ra"][mask], halos["dec"][mask], halos['M'][mask], halos["z"][mask], cosmo=cdict
@@ -1189,123 +1193,176 @@ def make_tsz_and_baryonified_density(
     # ---------- Baryonified density shells ----------
     if not os.path.exists(dens_path):
         print ('baryonifying shells --')
-        density = []
-        steps = shells_info["Step"][::-1]
-        z_near = shells_info["z_near"][::-1]
-        z_far = shells_info["z_far"][::-1]
+        np.save(dens_path, baryonify_density_shells(path_simulation, sims_parameters, cosmo_pyccl, halos, [bpar],
+                                                    nside_maps, shells_info, shells, camb_pars,
+                                                    particles=particles)[0])
 
-        missing_shells = []
-        for i in frogress.bar(range(len(steps))):
+
+def baryonify_shell(runner, models, chunk=2000):
+    """[BaryonifyShell(catalogue, shell, epsilon_max, model).process() for model in models] with the catalogue,
+    shell and epsilon_max of RUNNER, same results.  Instead of one halo at a time, the (halo, pixel) pairs of
+    CHUNK halos are built at once and shared by all models (they do not depend on the baryon parameters), the
+    displacement table is evaluated on all pairs, and the pixel offsets are summed in halo order as in process().
+    Models without property keys (p_keys) only, as in production."""
+    orig_map, NSIDE = runner.LightconeShell.map, runner.LightconeShell.NSIDE
+    if np.allclose(orig_map, 0):
+        return [orig_map for _ in models]
+    c = runner.cosmo
+    cosmo = ccl.Cosmology(Omega_c=c['Omega_m'] - c['Omega_b'], Omega_b=c['Omega_b'], h=c['h'], sigma8=c['sigma8'],
+                          n_s=c['n_s'], w0=c['w0'], wa=c['wa'], matter_power_spectrum='linear')
+    cosmo.compute_sigma()
+    cat = runner.HaloLightConeCatalog.cat
+    z_t = np.linspace(0, np.max(cat['z']) + 0.1, 1000)
+    D_a = CubicSpline(z_t, ccl.angular_diameter_distance(cosmo, 1/(1 + z_t)))
+    pix_offsets = [np.zeros([orig_map.size, 3]) for _ in models]
+    for start in range(0, cat.size, chunk):
+        M, z = cat['M'][start:start + chunk], cat['z'][start:start + chunk]
+        a = 1/(1 + z)
+        R = np.array([runner.mass_def.get_radius(cosmo, M_j, a_j) for M_j, a_j in zip(M, a)])    # physical Mpc
+        D = D_a(z)
+        vec_h = hp.ang2vec(cat['ra'][start:start + chunk], cat['dec'][start:start + chunk], lonlat=True)
+        pixind = []
+        for j in range(len(M)):
+            p = hp.query_disc(NSIDE, vec_h[j], R[j]*runner.epsilon_max/D[j], inclusive=False, nest=False)
+            if p.size < 4:
+                p = hp.get_interp_weights(NSIDE, cat['ra'][start + j], cat['dec'][start + j], lonlat=True)[0]
+                # process() adds with a buffered fancy +=: a repeated pixel receives the last offset only
+                last = len(p) - 1 - np.unique(p[::-1], return_index=True)[1]
+                p = p[np.sort(last)]
+            pixind.append(p)
+        owner = np.repeat(np.arange(len(M)), [len(p) for p in pixind])
+        pixind = np.concatenate(pixind)
+        vec = np.stack(hp.pix2vec(nside=NSIDE, ipix=pixind), axis=1)
+        pos = vec*D[owner][:, None]
+        diff = pos - vec_h[owner]*D[owner][:, None]
+        r_sep = np.sqrt(np.sum(diff**2, axis=1))
+        a_p = a[owner]
+        for model, offsets in zip(models, pix_offsets):
+            # model.displacement(r_sep/a, M, a) * a of every pair (Baryonification2D._readout, comoving R)
+            R_c = np.array([model.mass_def.get_radius(model.cosmo, M_j, a_j)/a_j for M_j, a_j in zip(M, a)])
+            r = r_sep/a_p
+            displ = model.interp_d((np.log(1/a_p)*1.0, np.log(M)[owner]*1.0, np.log(r)))
+            offset = np.where(r < model.epsilon_max*R_c[owner], displ, 0)*a_p
+            offset = offset[:, None]*(diff/r_sep[:, None])
+            offset = np.where(np.isfinite(offset), offset, 0)
+            nw_pos = pos + offset
+            offset = nw_pos/np.sqrt(np.sum(nw_pos**2, axis=1))[:, None] - vec
+            for k in range(3):
+                np.add.at(offsets[:, k], pixind, offset[:, k])
+    new_maps = []
+    for offsets in pix_offsets:
+        new_vec = np.stack(hp.pix2vec(NSIDE, np.arange(orig_map.size)), axis=1) + offsets
+        new_ang = np.stack(hp.vec2ang(new_vec, lonlat=True), axis=1)
+        p_pix = np.where(orig_map != 0)[0]
+        c_pix, c_weight = hp.get_interp_weights(NSIDE, new_ang[p_pix, 0], new_ang[p_pix, 1], lonlat=True)
+        new_map = regrid_pixels_hpix(np.zeros(orig_map.size, dtype=float), orig_map[p_pix], c_pix.T, c_weight.T)
+        assert np.isclose(np.sum(new_map), np.sum(orig_map))
+        new_maps.append(new_map)
+    return new_maps
+
+
+_BARYON_STATE = {}
+
+
+def _baryonify_density_shell(i):
+    """(i, density contrast of shell i (low-to-high redshift order) for every parameter set of _BARYON_STATE);
+    None if the shell has no particle file (generated later as a lognormal shell)."""
+    st = _BARYON_STATE
+    cosmo_pyccl, halos, nside_maps = st['cosmo_pyccl'], st['halos'], st['nside_maps']
+    zmin = float(st['z_near'][i]) + (1e-6 if i == 0 else 0.0)
+    zmax = float(st['z_far'][i])
+    if st['particles'] is None:
+        # read it from Gower St format ---------
+        try:
+            path = st['path_simulation'] + '/particles_{0}_4096.parquet'.format(int(st['steps'][i]))
+            counts = np.array(pd.read_parquet(path)).flatten()
+        except FileNotFoundError:
+            path = st['path_simulation'] + '/run.{:05d}.lightcone.npy'.format(int(st['steps'][i]))
+            if not os.path.exists(path):
+                return i, None
+            counts = np.load(path)*1.
+        nside_original = hp.npix2nside(counts.size)
+        p = hp.sphtfunc.pixwin(nside_original)
+        alm = hp.map2alm(counts, lmax=nside_maps*2)
+        alm_scaled = hp.almxfl(alm, 1/p[: nside_maps*2])
+        counts = hp.alm2map(alm_scaled, nside=nside_maps, pixwin=True)*(nside_original/nside_maps)**2
+    else:
+        # use provided particl counts
+        counts = copy.deepcopy(st['particles'][i])
+
+    if "shell_index" in halos:
+        mask_z = (halos["shell_index"] == i) & (halos["z"] > zmin) & (halos["z"] < zmax)
+    else:
+        mask_z = (halos["z"] > zmin) & (halos["z"] < zmax)
+    maps_ = [counts]*len(st['bpars'])
+    if len(halos["z"][mask_z]) > 1:
+        # shell thickness for projection cutoff
+        chi = ccl.comoving_radial_distance
+        shell_thickness = chi(cosmo_pyccl, 1.0 / (1.0 + zmax)) - chi(cosmo_pyccl, 1.0 / (1.0 + zmin))
+        models = []
+        for bpar in st['bpars']:
+            bpar = {**bpar, 'proj_cutoff': float(shell_thickness / 2.0)}
+            Pix = bfn.utils.HealPixel(NSIDE=nside_maps)
+            DMO = bfn.ConvolvedProfile(bfn.Profiles.DarkMatterOnly(**bpar), Pix)
+            DMB = bfn.ConvolvedProfile(bfn.Profiles.DarkMatterBaryon(**bpar), Pix)
+            Displacement = bfn.Profiles.Baryonification2D(DMO, DMB, cosmo=cosmo_pyccl, epsilon_max=bpar["epsilon_max"])
             try:
-                step = steps[i]
-                zmin = float(z_near[i]) + (1e-6 if i == 0 else 0.0)
-                zmax = float(z_far[i])
-    
-                # shell thickness for projection cutoff
-                chi = ccl.comoving_radial_distance
-                shell_thickness = chi(cosmo_pyccl, 1.0 / (1.0 + zmax)) - chi(cosmo_pyccl, 1.0 / (1.0 + zmin))
-                bpar["proj_cutoff"] = float(shell_thickness / 2.0)
-    
-                DMO = bfn.Profiles.DarkMatterOnly(**bpar)
-                DMB = bfn.Profiles.DarkMatterBaryon(**bpar)
+                Displacement.setup_interpolator(
+                    z_min=zmin, z_max=zmax, N_samples_z=2, z_linear_sampling=True,
+                    R_min=1e-4, R_max=300, N_samples_R=2000, verbose=False
+                )
+            except Exception:
+                Displacement.setup_interpolator(
+                    z_min=zmin, z_max=zmax, N_samples_z=2, z_linear_sampling=True,
+                    R_min=1e-9, R_max=2000, N_samples_R=4000, verbose=False
+                )
+            models.append(Displacement)
+        halos_ = bfn.utils.HaloLightConeCatalog(
+            halos["ra"][mask_z], halos["dec"][mask_z], halos["M"][mask_z], halos["z"][mask_z], cosmo=st['cdict'])
+        shell = bfn.utils.LightconeShell(map=counts, cosmo=st['cdict'])
+        # the (halo, pixel) pairs depend on epsilon_max only: one pass per distinct epsilon_max
+        for epsilon_max in dict.fromkeys(bpar["epsilon_max"] for bpar in st['bpars']):
+            use = [k for k, bpar in enumerate(st['bpars']) if bpar["epsilon_max"] == epsilon_max]
+            runner = bfn.Runners.BaryonifyShell(halos_, shell, epsilon_max=epsilon_max, model=models[use[0]])
+            for k, new_map in zip(use, baryonify_shell(runner, [models[k] for k in use])):
+                maps_[k] = new_map
+    return i, [((m / np.mean(m)) - 1.0 if np.mean(m) != 0 else 0.0 * m).astype(np.float32) for m in maps_]
 
 
-                Pix = bfn.utils.HealPixel(NSIDE=nside_maps)
-                DMO = bfn.ConvolvedProfile(DMO, Pix)
-                DMB = bfn.ConvolvedProfile(DMB, Pix)
-
-            
-                Displacement = bfn.Profiles.Baryonification2D(DMO, DMB, cosmo=cosmo_pyccl, epsilon_max=bpar["epsilon_max"])
-    
-                try:
-                    Displacement.setup_interpolator(
-                        z_min=zmin, z_max=zmax, N_samples_z=2, z_linear_sampling=True,
-                        R_min=1e-4, R_max=300, N_samples_R=2000, verbose=True
-                    )
-                except Exception:
-                    Displacement.setup_interpolator(
-                        z_min=zmin, z_max=zmax, N_samples_z=2, z_linear_sampling=True,
-                        R_min=1e-9, R_max=2000, N_samples_R=4000, verbose=True
-                    )
-
-                if particles is None:
-                    # read it from Gower St format ---------
-                    try:
-                        path = path_simulation + '/particles_{0}_4096.parquet'.format(int(step))
-                        counts = np.array(pd.read_parquet(path)).flatten()
-                    except:
-                        path = path_simulation + '/run.{:05d}.lightcone.npy'.format(int(step))
-                        counts = np.load(path)*1.                
-                    
-                    nside_original = hp.npix2nside(counts.size) 
-                    p = hp.sphtfunc.pixwin(nside_original)
-                    alm = hp.map2alm(counts,lmax = nside_maps*2)
-                    alm_scaled = hp.almxfl(alm, 1/p[: nside_maps*2])
-                    counts = hp.alm2map(alm_scaled,nside= nside_maps,pixwin=True)*(nside_original/nside_maps)**2
-
-                   
-                    
-                else:
-                    # use provided particl counts
-                    counts = copy.deepcopy(particles[i])
-                    
-
-                if "shell_index" in halos:
-                    mask_z = ((halos["shell_index"] == i) & (halos["z"] > zmin)
-                              & (halos["z"] < zmax))
-                else:
-                    mask_z = (halos["z"] > zmin) & (halos["z"] < zmax)
-
-
-                if len(halos["z"][mask_z])>1:
-                    cdict = {
-                        "w0": sims_parameters["w0"],
-                        "wa": sims_parameters["wa"],
-                        "Omega_m": sims_parameters["Omega_m"],
-                        "sigma8": sims_parameters["sigma_8"],
-                        "h": sims_parameters["h"],
-                        "n_s": sims_parameters["n_s"],
-                        "w0": sims_parameters["w0"],
-                        "Omega_b": sims_parameters["Omega_b"],"dark_energy_model": "ppf" 
-                    }
-                    halos_ = bfn.utils.HaloLightConeCatalog(
-                        halos["ra"][mask_z], halos["dec"][mask_z], halos["M"][mask_z], halos["z"][mask_z], cosmo=cdict
-                    )
-        
-                    shell = bfn.utils.LightconeShell(map=counts, cosmo=cdict)
-                    runner = bfn.Runners.BaryonifyShell(halos_, shell, epsilon_max=bpar["epsilon_max"], model=Displacement, verbose=True)
-                    baryonified_shell = runner.process()
-        
-                    if np.mean(baryonified_shell) != 0:
-                        density_b = (baryonified_shell / np.mean(baryonified_shell)) - 1.0
-                    else:
-                        density_b = 0.0 * baryonified_shell
-                    density.append(density_b)
-
-                else:
-                    if np.mean(counts) != 0:
-                        density_b = (counts / np.mean(counts)) - 1.0
-                        density.append(density_b)
-                    else:
-                        density_b = 0.0 * baryonified_shell
-                        density.append(density_b)
-                        
-                    
-            except Exception as err:
-                # only shells without particle files are generated (lognormal); any other failure is an error
-                if not isinstance(err, FileNotFoundError):
-                    raise
-                print ('generate step ',step)
-                missing_shells.append(step)
-                
-        if len(missing_shells)>0:
- 
-            missing_shells = [shells[::-1][np.where(shells_info['Step'] == int(i))[0][0]] for i in missing_shells]       
-            density_to_be_added = add_shells(camb_pars,nside_maps = nside_maps,missing_shells = missing_shells)
-            for d in density_to_be_added:
-                density.append(d)   
-        density = np.asarray(density, dtype=np.float32)
-        np.save(dens_path, density)
+def baryonify_density_shells(path_simulation, sims_parameters, cosmo_pyccl, halos, bpars, nside_maps, shells_info,
+                             shells, camb_pars, particles=None, nproc=1, seed=None):
+    """Baryonified density shells (float32, low-to-high redshift) for each baryon parameter set in BPARS.
+    The particle shells are read and downgraded once for all parameter sets, and the halo geometry of every
+    shell is shared by the parameter sets (baryonify_shell); shells are processed in NPROC forked processes.
+    Shells without particle files are lognormal (add_shells with SEED), the same for every parameter set."""
+    cosmo_pyccl, cdict = baryonforge_cosmology(cosmo_pyccl, sims_parameters)
+    _BARYON_STATE.clear()
+    _BARYON_STATE.update(path_simulation=path_simulation, cosmo_pyccl=cosmo_pyccl, halos=halos, bpars=bpars,
+                         nside_maps=nside_maps, particles=particles, cdict=cdict, steps=shells_info["Step"][::-1],
+                         z_near=shells_info["z_near"][::-1], z_far=shells_info["z_far"][::-1])
+    nshell = len(shells_info["Step"])
+    density = [np.empty((nshell, hp.nside2npix(nside_maps)), np.float32) for _ in bpars]
+    missing = []
+    pool = None if nproc == 1 else fork_pool(nproc)
+    try:
+        # each shell is stored as soon as it arrives: one copy of the output in memory
+        for i, maps_ in (map(_baryonify_density_shell, frogress.bar(range(nshell))) if pool is None else
+                         pool.imap_unordered(_baryonify_density_shell, range(nshell))):
+            if maps_ is None:
+                missing.append(i)
+            for d, m in zip(density, maps_ or []):
+                d[i] = m
+    finally:
+        if pool is not None:
+            pool.terminate()
+    if missing:
+        # lognormal shells (one correlated realisation) at their own position in the shell order
+        missing.sort()
+        print('generate steps', [int(shells_info["Step"][::-1][i]) for i in missing])
+        maps_ = add_shells(camb_pars, nside_maps=nside_maps, missing_shells=[shells[i] for i in missing], seed=seed)
+        for d in density:
+            d[missing] = maps_
+    return density
 
 
 
@@ -1469,6 +1526,20 @@ def _kappa_native_shell(args):
     return d, d_lo
 
 
+
+def _single_thread_worker():
+    """Pool initializer: OpenMP/BLAS to 1 thread.  A forked child of a parent that has already used OpenMP
+    (healpy) deadlocks in its first multi-threaded OpenMP region (libgomp is not fork-safe)."""
+    from threadpoolctl import threadpool_limits
+    global _THREAD_LIMIT
+    _THREAD_LIMIT = threadpool_limits(1)
+
+
+def fork_pool(nproc):
+    """multiprocessing fork Pool whose workers run OpenMP/BLAS single-threaded (see _single_thread_worker)."""
+    return multiprocessing.get_context('fork').Pool(nproc, initializer=_single_thread_worker)
+
+
 def make_kappa_cmb(path_simulation, shells, steps, cosmo_bundle, delta_b=None, nside=2048, z_born=2.0,
                    z_baryon=1.5, ell_edge=100, l_exact=0, seed=None, nproc=16):
     """
@@ -1547,7 +1618,7 @@ def make_kappa_cmb(path_simulation, shells, steps, cosmo_bundle, delta_b=None, n
     diff = {label: np.zeros(npix_lo) for label in (delta_b or {})}
     last = {}
     jobs = [(path_simulation, steps[i], nside, nside_lo if i in bary else 0) for i in base]
-    with multiprocessing.get_context('fork').Pool(nproc) as pool:
+    with fork_pool(nproc) as pool:
         for i, w, (d, d_lo) in zip(base, q, pool.imap(_kappa_native_shell, jobs)):
             kappa_dmo += w*d
             if i in keep:

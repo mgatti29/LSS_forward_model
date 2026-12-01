@@ -41,9 +41,93 @@ from .halo_ia import (
     unpack_inertia_tensor,
 )
 
+_LIGHTCONE_STATE = {}
+
+
+def _box_distance_bounds(lower, size):
+    """Exact minimum and maximum distance from the observer of axis-aligned boxes [lower, lower + size)."""
+    upper = lower + size
+    closest = np.where((lower <= 0.0) & (upper >= 0.0), 0.0, np.minimum(np.abs(lower), np.abs(upper)))
+    furthest = np.maximum(np.abs(lower), np.abs(upper))
+    return np.linalg.norm(closest, axis=-1), np.linalg.norm(furthest, axis=-1)
+
+
+def _lightcone_shell(i):
+    """Halos of snapshot shell i in the lightcone (replicas in order, source rows in order within a replica)."""
+    st = _LIGHTCONE_STATE
+    d_min = max(0.0, float(st['edge_near'][i]))
+    d_max = min(float(st['edge_far'][i]), st['maximum_distance'])
+    if d_max <= d_min:
+        return None, None
+    step = st['shells_info']['Step'][i]
+    output_ = load_halo_snapshot(st['halo_snapshots_path'], step, st['sims_parameters'],
+                                 log10_mass_limit=st['log10_mass_limit'], include_ia_shapes=st['include_ia_shapes'])
+    L, ncell = st['Lbox_Mpc'], 8
+    # halos grouped by cell of size L/ncell (source order kept within a cell): a replica only tests the halos of
+    # the cells that may intersect the shell (cells padded by eps against rounding); same per-halo test after
+    cell_size, eps = L/ncell, 1e-6*L
+    cell = np.ravel_multi_index([np.clip((output_[c]//cell_size).astype(np.int64), 0, ncell - 1) for c in 'xyz'],
+                                (ncell,)*3)
+    order = np.argsort(cell, kind='stable')
+    starts = np.searchsorted(cell[order], np.arange(ncell**3 + 1))
+    corner = np.stack(np.meshgrid(*[np.arange(ncell)]*3, indexing='ij'), -1).reshape(-1, 3)*cell_size
+    replicas_max = int(np.ceil(d_max / L))
+    parts = []
+    for x_i in range(-replicas_max, replicas_max):
+        for y_i in range(-replicas_max, replicas_max):
+            for z_i in range(-replicas_max, replicas_max):
+                lower = np.array([x_i, y_i, z_i], dtype=float) * L
+                min_distance, max_distance = _box_distance_bounds(lower, L)
+                if not (min_distance <= d_max and max_distance >= d_min):
+                    continue
+                min_distance, max_distance = _box_distance_bounds(lower + corner - eps, cell_size + 2*eps)
+                cells = np.flatnonzero((min_distance <= d_max) & (max_distance >= d_min))
+                if not len(cells):
+                    continue
+                rows = np.sort(np.concatenate([order[starts[c]:starts[c + 1]] for c in cells]))
+                new_x = output_['x'][rows] + x_i * L
+                new_y = output_['y'][rows] + y_i * L
+                new_z = output_['z'][rows] + z_i * L
+                radius = np.sqrt(new_x**2 + new_y**2 + new_z**2)
+                mask = (radius >= d_min) & (radius < d_max)
+                if not np.any(mask):
+                    continue
+                rows = rows[mask]
+                selected_x, selected_y, selected_z, selected_radius = new_x[mask], new_y[mask], new_z[mask], radius[mask]
+                ra = np.degrees(np.arctan2(selected_y, selected_x)) % 360.0
+                sin_dec = np.divide(selected_z, selected_radius, out=np.zeros_like(selected_z),
+                                    where=selected_radius > 0)
+                dec = np.degrees(np.arcsin(np.clip(sin_dec, -1.0, 1.0)))
+                columns = {
+                    'pix_16384_ring': hp.vec2pix(16384, selected_x, selected_y, selected_z,
+                                                 nest=False).astype(np.uint32),
+                    'log_M': np.asarray(output_['M'][rows], dtype=np.uint16),
+                    'R': np.asarray(output_['rhalf'][rows], dtype=np.uint16),
+                    'redshift': np.asarray(st['distance_to_redshift'](selected_radius) * 10000.0, dtype=np.uint16),
+                    'ra_deg': ra.astype(np.float32),
+                    'dec_deg': dec.astype(np.float32),
+                }
+                if st['include_ia_shapes']:
+                    ellipticity, shape_valid = project_inertia_tensor(ra, dec, output_['inertia_tensor'][rows])
+                    encoded_e1, encoded_e2 = encode_halo_ellipticity(ellipticity, shape_valid)
+                    columns.update({'host_e1_x10000': encoded_e1, 'host_e2_x10000': encoded_e2,
+                                    'shape_valid': shape_valid.astype(bool)})
+                if output_['has_so']:
+                    columns['log_M200c_SO'] = np.asarray(output_['M200c'][rows], dtype=np.uint16)
+                    columns['R200c_S0'] = np.asarray(output_['r200c'][rows], dtype=np.uint16)
+                parts.append(columns)
+    info = dict(format=output_['format'], has_so=output_['has_so'], n_halos=len(output_['M']), path=output_['path'],
+                step=step)
+    del output_
+    gc.collect()
+    if not parts:
+        return None, info
+    return {name: np.concatenate([part[name] for part in parts]) for name in parts[0]}, info
+
+
 def save_halocatalog(shells_info, sims_parameters, max_redshift=1.5, halo_snapshots_path='',
                      catalog_path='halo_catalog.parquet', log10_mass_limit=None,
-                     include_ia_shapes=True, distance_convention='auto'):
+                     include_ia_shapes=True, distance_convention='auto', nproc=1):
 
     """
     Generate a lightcone halo catalog by assembling halo snapshots across redshift shells, 
@@ -69,6 +153,10 @@ def save_halocatalog(shells_info, sims_parameters, max_redshift=1.5, halo_snapsh
     include_ia_shapes : bool, optional
         Project and store compact halo ellipticities. Disable this for a
         baryonification-only catalogue.
+
+    nproc : int, optional
+        Snapshots processed in parallel (forked processes). The catalogue
+        does not depend on nproc.
 
     distance_convention : {'auto', 'file_Mpc', 'from_redshift'}, optional
         How each snapshot's radial edges in comoving Mpc are obtained (see
@@ -106,63 +194,8 @@ def save_halocatalog(shells_info, sims_parameters, max_redshift=1.5, halo_snapsh
         - shell_index: low-to-high-redshift index aligned with ``build_shells``
         - simulation_step: native PKDGRAV snapshot step
         - host_e1_x10000, host_e2_x10000 and shape_valid when requested
-    """  
+    """
 
-
-    halo_snapshots_path = os.path.join(os.fspath(halo_snapshots_path), '')
-
-    def may_intersect_sphere(x_i, y_i, z_i, Lbox_Mpc, d_min, d_max):
-        """
-        Determine whether a replicated simulation box intersects with a spherical shell.
-    
-        Parameters
-        ----------
-        x_i, y_i, z_i : int
-            Replication indices along each axis. The box is translated by (x_i, y_i, z_i) * Lbox_Mpc.
-    
-        Lbox_Mpc : float
-            Side length of the simulation box in comoving Mpc.
-    
-        d_min : float
-            Inner radius of the spherical shell (in Mpc).
-    
-        d_max : float
-            Outer radius of the spherical shell (in Mpc).
-    
-        Returns
-        -------
-        intersects : bool
-            True if the box may intersect the shell between d_min and d_max.
-    
-        min_distance : float
-            Minimum possible distance from the origin to any point in the box.
-    
-        max_distance : float
-            Maximum possible distance from the origin to any point in the box.
-    
-        Notes
-        -----
-        This function assumes the box is axis-aligned and cubic and computes
-        its exact minimum and maximum distance from the observer.
-        """
-        # Exact radial bounds of this axis-aligned replicated box.  The old
-        # circumscribed-sphere test admitted boxes that could not intersect a
-        # thin shell, forcing unnecessary full-snapshot scans.
-        lower = np.array([x_i, y_i, z_i], dtype=float) * Lbox_Mpc
-        upper = lower + Lbox_Mpc
-        closest = np.where(
-            (lower <= 0.0) & (upper >= 0.0),
-            0.0,
-            np.minimum(np.abs(lower), np.abs(upper)),
-        )
-        furthest = np.maximum(np.abs(lower), np.abs(upper))
-        min_distance = np.linalg.norm(closest)
-        max_distance = np.linalg.norm(furthest)
-
-        return (min_distance <= d_max and max_distance >= d_min),min_distance,max_distance
-
-
-    
 
     cosmo = ccl.Cosmology(Omega_c = sims_parameters['Omega_cdm'], Omega_b = sims_parameters['Omega_b'], 
                           h =  sims_parameters['h'], sigma8 = sims_parameters['sigma_8'], 
@@ -212,130 +245,58 @@ def save_halocatalog(shells_info, sims_parameters, max_redshift=1.5, halo_snapsh
             "Inspect or remove it before restarting."
         )
 
+    _LIGHTCONE_STATE.clear()
+    _LIGHTCONE_STATE.update(edge_near=edge_near, edge_far=edge_far, maximum_distance=maximum_distance,
+                            shells_info=shells_info, sims_parameters=sims_parameters, Lbox_Mpc=Lbox_Mpc,
+                            halo_snapshots_path=os.path.join(os.fspath(halo_snapshots_path), ''),
+                            log10_mass_limit=log10_mass_limit, include_ia_shapes=include_ia_shapes,
+                            distance_to_redshift=interpolated_distance_to_redshift)
+    from .maps import fork_pool    # local: maps imports this module
+    pool = None if nproc == 1 else fork_pool(nproc)
     writer = None
     total_rows = 0
     try:
         # Preserve the historical row ordering: shell, replica, source row.
-        for i in frogress.bar(shell_indices[::-1]):
-            d_min = max(0.0, float(edge_near[i]))
-            d_max = min(
-                float(edge_far[i]),
-                maximum_distance,
-            )
-            if d_max <= d_min:
+        shells = (map if pool is None else pool.imap)(_lightcone_shell, shell_indices[::-1])
+        for i, (columns, info) in zip(frogress.bar(shell_indices[::-1]), shells):
+            if info is None:
                 continue
-            step = shells_info['Step'][i]
-
-            output_ = load_halo_snapshot(
-                halo_snapshots_path,
-                step,
-                sims_parameters,
-                log10_mass_limit=log10_mass_limit,
-                include_ia_shapes=include_ia_shapes,
-            )
-            snapshot_formats.add(output_['format'])
+            snapshot_formats.add(info['format'])
             # One schema for the whole lightcone: SO columns only if the
             # snapshots carry SO data (decided by the first snapshot with halos).
-            if so_columns is None and len(output_['M']):
-                so_columns = output_['has_so']
-            if so_columns is False and output_['has_so']:
+            if so_columns is None and info['n_halos']:
+                so_columns = info['has_so']
+            if so_columns is False and info['has_so']:
                 raise ValueError(
-                    f"Step {step} carries SO masses but earlier snapshots do not "
-                    f"({output_['path']})")
-            shell_index = len(shells_info['Step']) - 1 - i
-            replicas_max = int(np.ceil(d_max / Lbox_Mpc))
-
-            for x_i in range(-replicas_max, replicas_max):
-                for y_i in range(-replicas_max, replicas_max):
-                    for z_i in range(-replicas_max, replicas_max):
-                        may_intersect, _, _ = may_intersect_sphere(
-                            x_i, y_i, z_i, Lbox_Mpc, d_min, d_max
-                        )
-                        if not may_intersect:
-                            continue
-
-                        new_x = output_['x'] + x_i * Lbox_Mpc
-                        new_y = output_['y'] + y_i * Lbox_Mpc
-                        new_z = output_['z'] + z_i * Lbox_Mpc
-                        radius = np.sqrt(new_x**2 + new_y**2 + new_z**2)
-                        mask = (radius >= d_min) & (radius < d_max)
-                        if not np.any(mask):
-                            continue
-
-                        selected_x = new_x[mask]
-                        selected_y = new_y[mask]
-                        selected_z = new_z[mask]
-                        selected_radius = radius[mask]
-                        ra = np.degrees(
-                            np.arctan2(selected_y, selected_x)
-                        ) % 360.0
-                        sin_dec = np.divide(
-                            selected_z,
-                            selected_radius,
-                            out=np.zeros_like(selected_z),
-                            where=selected_radius > 0,
-                        )
-                        dec = np.degrees(
-                            np.arcsin(np.clip(sin_dec, -1.0, 1.0))
-                        )
-                        columns = {
-                            'pix_16384_ring': hp.vec2pix(
-                                16384,
-                                selected_x,
-                                selected_y,
-                                selected_z,
-                                nest=False,
-                            ).astype(np.uint32),
-                            'log_M': np.asarray(output_['M'][mask], dtype=np.uint16),
-                            'R': np.asarray(output_['rhalf'][mask], dtype=np.uint16),
-                            'redshift': np.asarray(
-                                interpolated_distance_to_redshift(selected_radius)
-                                * 10000.0,
-                                dtype=np.uint16,
-                            ),
-                            'ra_deg': ra.astype(np.float32),
-                            'dec_deg': dec.astype(np.float32),
-                            'shell_index': np.full(len(ra), shell_index, dtype=np.uint16),
-                            'simulation_step': np.full(len(ra), step, dtype=np.int32),
-                            'catalogue_index': np.arange(
-                                total_rows, total_rows + len(ra), dtype=np.uint64),
-                        }
-                        if include_ia_shapes:
-                            ellipticity, shape_valid = project_inertia_tensor(
-                                ra, dec, output_['inertia_tensor'][mask])
-                            encoded_e1, encoded_e2 = encode_halo_ellipticity(
-                                ellipticity, shape_valid)
-                            columns.update({
-                                'host_e1_x10000': encoded_e1,
-                                'host_e2_x10000': encoded_e2,
-                                'shape_valid': shape_valid.astype(bool),
-                            })
-                        if so_columns:
-                            columns['log_M200c_SO'] = np.asarray(
-                                output_['M200c'][mask], dtype=np.uint16
-                            ) if 'M200c' in output_ else np.zeros(len(ra), np.uint16)
-                            columns['R200c_S0'] = np.asarray(
-                                output_['r200c'][mask], dtype=np.uint16
-                            ) if 'r200c' in output_ else np.zeros(len(ra), np.uint16)
-
-                        table = pa.table(columns)
-                        if writer is None:
-                            writer = pq.ParquetWriter(
-                                partial_path,
-                                table.schema,
-                                compression='snappy',
-                            )
-                        elif table.schema != writer.schema:
-                            raise ValueError(
-                                "Halo snapshot schemas changed while assembling "
-                                "the lightcone"
-                            )
-                        writer.write_table(table, row_group_size=1_000_000)
-                        total_rows += len(table)
-
-            del output_
-            gc.collect()
+                    f"Step {info['step']} carries SO masses but earlier snapshots do not "
+                    f"({info['path']})")
+            if columns is None:
+                continue
+            n = len(columns['ra_deg'])
+            columns.update(shell_index=np.full(n, len(shells_info['Step']) - 1 - i, dtype=np.uint16),
+                           simulation_step=np.full(n, info['step'], dtype=np.int32),
+                           catalogue_index=np.arange(total_rows, total_rows + n, dtype=np.uint64))
+            names = ['pix_16384_ring', 'log_M', 'R', 'redshift', 'ra_deg', 'dec_deg', 'shell_index',
+                     'simulation_step', 'catalogue_index']
+            names += ['host_e1_x10000', 'host_e2_x10000', 'shape_valid'] if include_ia_shapes else []
+            names += ['log_M200c_SO', 'R200c_S0'] if so_columns else []
+            table = pa.table({name: columns.get(name, np.zeros(n, np.uint16)) for name in names})
+            del columns
+            if writer is None:
+                # dictionary encoding only for the low-cardinality columns (much faster to write, same content)
+                writer = pq.ParquetWriter(partial_path, table.schema, compression='snappy',
+                                          use_dictionary=[name for name in ('shell_index', 'simulation_step',
+                                                                            'shape_valid') if name in names])
+            elif table.schema != writer.schema:
+                raise ValueError(
+                    "Halo snapshot schemas changed while assembling "
+                    "the lightcone"
+                )
+            writer.write_table(table, row_group_size=1_000_000)
+            total_rows += len(table)
     finally:
+        if pool is not None:
+            pool.terminate()
         if writer is not None:
             if hasattr(writer, 'add_key_value_metadata'):
                 provenance['snapshot_formats'] = ','.join(sorted(snapshot_formats))
@@ -351,7 +312,6 @@ def save_halocatalog(shells_info, sims_parameters, max_redshift=1.5, halo_snapsh
 
     os.replace(partial_path, catalog_path)
     print(f"Done assembling {total_rows} halo occurrences")
-
 
 
 def reconstruct_angular_halo_snapshot(df):

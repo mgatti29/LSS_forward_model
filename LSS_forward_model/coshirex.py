@@ -260,9 +260,9 @@ def ladder_kappa(pars, z_start, nside, z_end=1100., num=100, shift=1., nonlinear
 
     # spectrum solves: light, one process each; synthesis: ~1.5 GB per process, bound by the per-shell numpy
     # work (on a 256-thread node 8 processes x 32 threads is fastest)
-    context = multiprocessing.get_context('fork')
+    from .maps import fork_pool    # local: maps imports this module
     cores = len(os.sched_getaffinity(0))
-    with context.Pool(min(len(windows), max(1, cores//8))) as pool:
+    with fork_pool(min(len(windows), max(1, cores//8))) as pool:
         gls = pool.map(_gaussian_auto, [(cl, w, nside, shift) for cl, w in zip(cls, windows)])
     seeds = np.random.SeedSequence(seed).spawn(num + 1)
     low = [None]*num
@@ -273,7 +273,7 @@ def ladder_kappa(pars, z_start, nside, z_end=1100., num=100, shift=1., nonlinear
     nproc = nproc or max(1, cores//32)
     tasks = [(gls[n_cond + k::nproc], weights[k::nproc], seeds[k:num:nproc], low[k::nproc], l_exact, nside,
               shift, max(1, cores//nproc)) for k in range(nproc)]
-    with context.Pool(nproc) as pool:
+    with fork_pool(nproc) as pool:
         return np.sum(pool.map(_kappa_part, tasks), axis=0)
 
 

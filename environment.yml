@@ -3,13 +3,14 @@ channels:
   - conda-forge
   - nodefaults
 dependencies:
-  # Python 3.11 matches the current Gower production environment. NumPy is
-  # intentionally held at 1.x for compatibility with BaryonForge.
+  # Python 3.11 matches the current Gower production environment. NumPy 2 is
+  # needed to read the baryonified products (sys_baryo pickles); BaryonForge
+  # declares numpy==1.* but runs with 2.2 (install it with --no-deps).
   - python=3.11
-  - numpy=1.26
+  - numpy=2.2
   - scipy>=1.12,<2
   - pandas>=2,<3
-  - astropy>=6,<7
+  - astropy>=6,<8
   - h5py>=3.10,<4
   - healpy>=1.17,<2
   - camb=1.5.9
@@ -17,8 +18,15 @@ dependencies:
   - pyarrow>=15,<20
   # BaryonForge imports joblib but does not currently declare it in its own metadata.
   - joblib>=1.4,<2
+  # maps.fork_pool: OpenMP/BLAS single-threaded in forked workers
+  - threadpoolctl>=3,<4
   - mpi4py>=4,<5
   - matplotlib>=3.8,<4
+  # kappa_CMB (coshirex) and the tarball extraction of the mock campaign
+  - ducc0>=0.34
+  - numba
+  - pigz
+  - tqdm
   - ipykernel>=6,<7
   - jupyterlab>=4,<5
   - pip>=24
@@ -26,10 +34,10 @@ dependencies:
       - cosmology==2022.10.9
       - frogress>=0.10,<1
       - colossus>=1.3.6,<2
-      # Pin the NumPy-1-compatible GLASS revision recorded by the older working
-      # environment. The moving gowerst branch now requires NumPy >=2.1.1,
-      # which conflicts with BaryonForge's NumPy 1.x requirement.
-      - git+https://github.com/glass-dev/glass.git@ba9b1b5
+      # GLASS revision of the working Gower environment (2024.3.dev53+g67a0af1bd):
+      # provides gaussian_fields / generate / fields.lognormal_fields /
+      # solve_gaussian_spectra used by maps.py and coshirex.py (ba9b1b5 does not).
+      - git+https://github.com/glass-dev/glass.git@67a0af1bd
       - git+https://github.com/DhayaaAnbajagane/BaryonForge.git@25e2e002201b9f47aaec1c309538bb5291b6deec
       # When this proposal is moved to the repository root:
       - -e .

@@ -28,7 +28,7 @@ classifiers = [
   "Topic :: Scientific/Engineering :: Physics",
 ]
 dependencies = [
-  "numpy>=1.24,<2",
+  "numpy>=2,<3",
   "scipy>=1.12,<2",
   "pandas>=2,<3",
   "astropy>=6,<8",
@@ -36,12 +36,13 @@ dependencies = [
   "healpy>=1.17,<2",
   "camb>=1.5.9,<2",
   "pyccl>=3.1.2,<4",
-  "glass @ git+https://github.com/glass-dev/glass.git@ba9b1b5",
+  "glass @ git+https://github.com/glass-dev/glass.git@67a0af1bd",
   "cosmology==2022.10.9",
   "frogress>=0.10,<1",
   "colossus>=1.3.6,<2",
   "pyarrow>=15,<20",
   "joblib>=1.4,<2",
+  "threadpoolctl>=3,<4",
   "BaryonForge @ git+https://github.com/DhayaaAnbajagane/BaryonForge.git@25e2e002201b9f47aaec1c309538bb5291b6deec",
 ]
 
