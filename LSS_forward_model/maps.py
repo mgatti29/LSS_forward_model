@@ -929,7 +929,7 @@ def iter_lensing_fields(density, shells, camb_pars, nside_maps, *,
 
 
 def compute_lensing_fields(density, shells, camb_pars, nside_maps, *,
-                           do_kappa=True, do_shear=True, do_IA=False):
+                           do_kappa=True, do_shear=True, do_IA=False, dtype=None):
     """
     Compute kappa, shear, and/or intrinsic-alignment shear fields
     from a set of density shells using glass.lensing.
@@ -946,6 +946,10 @@ def compute_lensing_fields(density, shells, camb_pars, nside_maps, *,
         Healpix nside for the maps.
     do_kappa, do_shear, do_IA : bool
         Control which fields are returned.
+    dtype : numpy float dtype or None
+        Storage precision of the returned fields (np.float32: kappa float32, shear complex64).  None (default):
+        that of the computation.  The computation is the same either way (the multi-plane convergence accumulates
+        in the dtype of `density`, the spin-2 transforms in double precision); only the stored shells are rounded.
 
     Returns
     -------
@@ -955,6 +959,10 @@ def compute_lensing_fields(density, shells, camb_pars, nside_maps, *,
     """
     cosmo = Cosmology.from_camb(camb_pars)
     results = {}
+
+    def alloc(first):      # storage of all shells, laid out like the first one
+        dt = first.dtype if dtype is None else np.result_type(dtype, np.complex64 if first.dtype.kind == 'c' else dtype)
+        return np.zeros((len(density),) + first.shape, dtype=dt)
     
     if do_kappa or do_shear:
         conv = glass.lensing.MultiPlaneConvergence(cosmo)
@@ -965,13 +973,13 @@ def compute_lensing_fields(density, shells, camb_pars, nside_maps, *,
 
             if do_kappa:
                 if ss == 0:
-                    results["kappa"] = np.zeros((len(density),) + kappa.shape, dtype=kappa.dtype)
+                    results["kappa"] = alloc(kappa)
                 results["kappa"][ss] = kappa
             
             if do_shear:
                 gamma = glass.lensing.from_convergence(kappa, lmax=nside_maps*3-1, shear=True)
                 if ss == 0:
-                    results["gamma"] = np.zeros((len(density),len(gamma),) + gamma[0].shape, dtype=gamma[0].dtype)
+                    results["gamma"] = alloc(np.asarray(gamma))
                 results["gamma"][ss] = gamma
 
     if do_IA:
@@ -985,7 +993,7 @@ def compute_lensing_fields(density, shells, camb_pars, nside_maps, *,
                 )
 
             if ss == 0:
-                results["IA_shear"] = np.zeros((len(density),len(IA),) + IA[0].shape, dtype=IA[0].dtype)
+                results["IA_shear"] = alloc(np.asarray(IA))
             results["IA_shear"][ss] = IA
 
     return results

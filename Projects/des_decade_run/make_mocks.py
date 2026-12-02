@@ -22,7 +22,9 @@ Three stages (--stage prep | baryons | mocks, or all), each restartable (STAGE_d
        any sample and bin, more than max_fraction of the footprint pixels have var_IA > var_noise (the mock
        noise is zero there, ia_noise_factor == 0) is disabled by default (ia_priors.json max_fraction = 1); the
        fraction of capped pixels per bin is stored as ia_noise_fraction.  NLA: A_IA, eta_IA (IA_model 'NLA').
-     * mocks mock_{model}_b{b}_r{r}_{sample}.npy (observed pixels only, float32).
+     * mocks mock_{model}_b{b}_r{r}_{sample}.npy (observed pixels only, float32): per bin e1, e2 (signal + noise),
+       idx_ (int32 pixel index) and, for BFD, n_source; --save-extra adds g1_map/g2_map (noiseless) and/or
+       e1n/e2n (an independent noise-only realisation) for validation subsets.
    The parameter files are written once and re-used on re-runs, like sys_baryo_{b}.npy for the baryons.
    DONE marker mocks_done.json with timings and the package git hash.
 
@@ -88,6 +90,8 @@ MAX_REJECTIONS = 50
 FOOTPRINT_NSIDE, FOOTPRINT_RINGS = 32, 2        # IA hosts populated in the rotated footprint + ~3.7 deg margin
 NPROC = len(os.sched_getaffinity(0))           # cores of this task (set by --nproc)
 BARYON_PROCS = 32                               # baryonification processes per simulation (~5 GB each)
+FLOAT32 = {'outputs'}                           # --float32: arrays stored in single precision (precision study)
+SAVE_EXTRA = set()                              # --save-extra: noiseless (g1_map, g2_map), noise (e1n, e2n)
 
 
 LOG_TAG = ['']                                  # simulation being processed (several per process with --workers)
@@ -358,11 +362,12 @@ def make_mock(sample, model, ia, halo_IA, sims_parameters, nuisance, zeff, ngal,
         idx = np.flatnonzero(observed)
         if model == 'halo':
             frac.append(float(np.mean(m['ia_noise_factor'][idx] == 0)))
-        keys = ('g1_map', 'g2_map', 'e1', 'e2', 'e1n', 'e2n')
-        out[t] = {k: m[k][idx].astype(np.float32) for k in keys}
+        keys = ('e1', 'e2') + ('g1_map', 'g2_map')*('noiseless' in SAVE_EXTRA) + ('e1n', 'e2n')*('noise' in SAVE_EXTRA)
+        dt = np.float32 if 'outputs' in FLOAT32 else np.float64
+        out[t] = {k: m[k][idx].astype(dt) for k in keys}
         out[t]['idx_'] = idx.astype(np.int32)
         if sample.is_bfd:
-            out[t]['n_source'] = m['n_source'][idx].astype(np.float32)
+            out[t]['n_source'] = m['n_source'][idx].astype(dt)
     del maps
     out['sims_parameters'] = p
     return out, frac
@@ -440,10 +445,16 @@ def halo_numerators(keys, targets, halo_catalog, sims_parameters, cosmo_bundle, 
     groups = {}
     for k, key in enumerate(keys):
         groups.setdefault(key[:2], []).append(k)
-    return {keys[k]: hia for k, hia in make_halo_IA_numerators(
+    out = {keys[k]: hia for k, hia in make_halo_IA_numerators(
         targets, str(halo_catalog), sims_parameters, LOG10_MASS_IA, shells_info, cosmo_bundle, NSIDE,
         virtual_halos=IA_CFG['halo']['fixed']['virtual_halos'], groups=list(groups.values()),
         nproc=max(1, min(len(groups), NPROC)))}
+    if 'numerators' in FLOAT32:
+        for hia in out.values():
+            for k, v in hia.items():
+                if isinstance(v, np.ndarray) and v.dtype.kind in 'fc':
+                    hia[k] = v.astype(np.complex64 if v.dtype.kind == 'c' else np.float32)
+    return out
 
 
 # ------------------------------------------------------------------------------------------------------------
@@ -462,8 +473,10 @@ def nla_params(out, sim_id, b, r):
 
 
 def git_hash():
-    try:
-        return subprocess.check_output(['git', '-C', str(PACKAGE), 'rev-parse', 'HEAD'], text=True).strip()
+    try:                                   # '+dirty': uncommitted changes to the Python sources
+        head = subprocess.check_output(['git', '-C', str(PACKAGE), 'rev-parse', 'HEAD'], text=True).strip()
+        clean = subprocess.run(['git', '-C', str(PACKAGE), 'diff', '--quiet', 'HEAD', '--', '*.py']).returncode == 0
+        return head + ('' if clean else '+dirty')
     except Exception:
         return 'unknown'
 
@@ -550,7 +563,8 @@ def prepare(sim, out, args, sims_parameters, shells_info, timings):
 
 
 def delta_b_paths(sim, out, baryons):
-    return {b: sim/f'delta_b_{NSIDE}_{b}.npy' if (sim/f'delta_b_{NSIDE}_{b}.npy').exists()
+    return {b: out/f'delta_b_{NSIDE}_{b}.npy' if (out/f'delta_b_{NSIDE}_{b}.npy').exists()
+            else sim/f'delta_b_{NSIDE}_{b}.npy' if (sim/f'delta_b_{NSIDE}_{b}.npy').exists()
             else out/f'delta_b_{NSIDE}_{b}.npy' for b in baryons}
 
 
@@ -561,6 +575,9 @@ def make_baryons(sim, out, args, sims_parameters, cosmo_bundle, shells_info, she
     M_FoF > 10^13 Msun, z < 1 from the IA halo lightcone), then kappa_CMB, which uses them."""
     dens_paths = delta_b_paths(sim, out, args.baryons)
     missing = [b for b in args.baryons if not dens_paths[b].exists()]
+    for b in args.baryons:                # an existing pre-fix field is never taken as done (remove it to redo it)
+        if b not in missing and halo_catalog.exists():
+            check_delta_b(dens_paths[b], args, halo_catalog)
     need_kappa = not args.no_kappa_cmb and not (out/'kappa_cmb_2048_dmo.npy').exists()
     if not missing and not need_kappa:
         return
@@ -584,7 +601,7 @@ def make_baryons(sim, out, args, sims_parameters, cosmo_bundle, shells_info, she
             np.random.seed(stable_seed(sim_id, 'baryons', b))       # draw_params_from_specs uses np.random
             values = draw_params_from_specs(BARYON_PRIORS)
             bpars.append(load_or_save_updated_params(str(out) + '/', BARYONS['base_params_path'], f'sys_baryo_{b}.npy',
-                                                     values)[0])
+                                                     values, overwrite=True)[0])   # the seeded draw, never an old file
             log(f'baryonifying draw {b}:', {k: float(v) for k, v in values.items()})
         halos = load_halo_catalog(str(halo_catalog), cosmo_bundle['colossus_params'], sims_parameters,
                                   BARYONS['mass_cut'], no_calib=True)
@@ -645,6 +662,11 @@ def process_sim(sim, args, samples, out=None, sim_id=None):
     log('simulation', sim, 'id', sim_id, 'output', out, 'stages', stages)
 
     sims_parameters, cosmo_bundle = read_sims_params(str(sim) + '/')
+    if args.models == ['auto']:            # NLA mocks only for LCDM simulations (w0 = -1, wa = 0)
+        args = copy.copy(args)
+        lcdm = abs(sims_parameters['w0'] + 1) < 1e-4 and abs(sims_parameters['wa']) < 1e-4
+        args.models = ['halo', 'nla'] if lcdm else ['halo']
+        log('models', *args.models, f"(w0 {sims_parameters['w0']:.4f}, wa {sims_parameters['wa']:.4f})")
     shells_info = recover_shell_info(str(sim/'z_values.txt'), max_z=49)
     shells, _, _ = build_shells(shells_info)
     steps = np.asarray(shells_info['Step'])[::-1]
@@ -675,6 +697,7 @@ def process_sim(sim, args, samples, out=None, sim_id=None):
     if missing:
         raise FileNotFoundError(f'{dens_paths[missing[0]]} missing: run --stage baryons first')
     t_mocks = time.time()
+    provenance = dict(sim_id=sim_id, git=git_hash(), float32=sorted(FLOAT32), save_extra=sorted(SAVE_EXTRA))
 
     halo_ia, halo_params, rejections = {}, {}, {}
     for b in args.baryons:
@@ -706,7 +729,7 @@ def process_sim(sim, args, samples, out=None, sim_id=None):
 
         dens_path = dens_paths[b]
         p_b = copy.deepcopy(sims_parameters)
-        for path in (sim/f'sys_baryo_{b}.npy', out/f'sys_baryo_{b}.npy'):
+        for path in (out/f'sys_baryo_{b}.npy', sim/f'sys_baryo_{b}.npy'):
             if path.exists():                     # [bpar, sys]: record the baryon draw in the mock parameters
                 p_b.update(np.load(path, allow_pickle=True)[1])
                 break
@@ -715,7 +738,8 @@ def process_sim(sim, args, samples, out=None, sim_id=None):
         density = np.load(dens_path, mmap_mode='r')   # read-only, page cache (not private)
         need_ia_shear = 'nla' in args.models
         fields = compute_lensing_fields(density, shells, cosmo_bundle['pars_camb'], NSIDE,
-                                        do_kappa=False, do_shear=True, do_IA=need_ia_shear)
+                                        do_kappa=False, do_shear=True, do_IA=need_ia_shear,
+                                        dtype=np.float32 if 'fields' in FLOAT32 else None)
         fields['density'] = density
         timings[f'lensing_fields_b{b}'] = time.time() - t0
         log(f'baryon draw {b}: lensing fields in {time.time() - t0:.0f} s')
@@ -755,6 +779,7 @@ def process_sim(sim, args, samples, out=None, sim_id=None):
                                                 cosmo_bundle, fields, r)
                         mock['IA_params'] = ia
                         mock['delta_b_halo_lightcone'] = delta_b_used[b]
+                        mock['provenance'] = provenance
                         np.save(out/f'mock_{model}_b{b}_r{r}_{s}.npy', mock)
                         log(f'saved mock_{model}_b{b}_r{r}_{s}  A_IA {ia["A_IA"]:.3f} eta_IA {ia["eta_IA"]:.3f}')
                     timings[f'nla_b{b}_r{r}'] = time.time() - t0
@@ -825,6 +850,7 @@ def process_sim(sim, args, samples, out=None, sim_id=None):
                 for s, mock in mocks.items():
                     mock['IA_params'] = stored
                     mock['delta_b_halo_lightcone'] = delta_b_used[b]
+                    mock['provenance'] = provenance
                     np.save(out/f'mock_{model}_b{b}_r{r}_{s}.npy', mock)
                     log(f'saved mock_{model}_b{b}_r{r}_{s}')
                 del mocks
@@ -839,7 +865,8 @@ def process_sim(sim, args, samples, out=None, sim_id=None):
     timings['total'] = time.time() - t_mocks
     done = dict(sim=str(sim), sim_id=sim_id, models=args.models, samples=args.samples, baryons=args.baryons,
                 rots=args.rots, delta_b_halo_lightcone={str(k): v for k, v in delta_b_used.items()},
-                rejections=rejections, timings=timings, maxrss_gb=maxrss_gb(), git=git_hash(),
+                rejections=rejections, float32=sorted(FLOAT32), save_extra=sorted(SAVE_EXTRA), timings=timings,
+                maxrss_gb=maxrss_gb(), git=git_hash(),
                 finished=time.strftime('%Y-%m-%d %H:%M:%S'))
     (out/'mocks_done.json').write_text(json.dumps(done, indent=1) + '\n')
     log('done', json.dumps(timings))
@@ -878,7 +905,8 @@ def main():
                          'mocks: shear mocks; all: the three in turn')
     ap.add_argument('--out', type=Path, help='output directory (default: the simulation directory; one SIM only)')
     ap.add_argument('--sim-id', help='identifier for the seeds (default: <parent>/<name> of SIM; one SIM only)')
-    ap.add_argument('--models', nargs='+', default=['halo'], choices=['halo', 'nla'])
+    ap.add_argument('--models', nargs='+', default=['halo'], choices=['halo', 'nla', 'auto'],
+                    help="IA models; 'auto' (alone): halo and NLA for LCDM simulations, halo only otherwise")
     ap.add_argument('--samples', nargs='+', default=['DESY6', 'BFD', 'NGC', 'SGC'])
     ap.add_argument('--baryons', nargs='+', type=int, default=[0, 1])
     ap.add_argument('--rots', nargs='+', type=int, default=[0, 1, 2, 3])
@@ -897,9 +925,15 @@ def main():
                     help='forked processes for the mock makers of one (draw, rotation): NLA and halo mocks run '
                          'concurrently, results identical to 1 (default 1 = serial)')
     ap.add_argument('--nproc', type=int, help='processes for the forked pools, per worker (default: cores / workers)')
+    ap.add_argument('--float32', nargs='*', default=['outputs'], choices=['outputs', 'fields', 'numerators'],
+                    help='arrays stored in single precision (default: outputs only; none: all double; fields = '
+                         'lensing fields, numerators = halo-IA numerators; computation in double either way)')
+    ap.add_argument('--save-extra', nargs='*', default=[], choices=['noiseless', 'noise'],
+                    help='also save g1_map/g2_map (noiseless) and/or e1n/e2n (noise only); default: e1, e2 only')
     args = ap.parse_args()
 
-    global NPROC
+    global NPROC, FLOAT32, SAVE_EXTRA
+    FLOAT32, SAVE_EXTRA = set(args.float32), set(args.save_extra)
     sims = list(args.sims)
     if args.manifest:
         sims += [Path(line.strip()) for line in args.manifest.read_text().splitlines() if line.strip()]

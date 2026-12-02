@@ -4,6 +4,7 @@
   epsilon_max values (baryonify_shell reads BaryonForge internals: model.interp_d, runner.mass_def);
 * maps.baryonify_density_shells keeps a shell without particle file at its own position;
 * maps.add_shells is reproducible for a given seed and leaves the caller's CAMB parameters unmodified;
+* maps.compute_lensing_fields(dtype=np.float32) stores the double-precision fields rounded once;
 * halo_ia.make_halo_IA_numerators == iter_IA_halo_sources + make_halo_IA_numerator target by target, for targets
   with different n(z) supports grouped in either order, with and without a shell_index column.
 """
@@ -108,6 +109,22 @@ def test_add_shells_seeded():
     a, b, c = (maps.add_shells(pars, nside_maps=16, missing_shells=shells, seed=s) for s in (5, 5, 6))
     assert np.array_equal(a, b) and not np.array_equal(a, c)
     assert len(pars.SourceWindows) == 0 and copy.deepcopy(pars) is not None   # caller's parameters untouched
+
+
+def test_lensing_fields_storage_dtype():
+    import camb
+    pars = camb.CAMBparams()
+    pars.set_cosmology(H0=100*SP["h"], ombh2=SP["Omega_b"]*SP["h"]**2, omch2=SP["Omega_cdm"]*SP["h"]**2)
+    pars.InitPower.set_params(As=2.1e-9, ns=SP["n_s"])
+    shells = maps.build_shells({"Step": np.array([1, 2]), "z_near": np.array([0.4, 0.2]),
+                                "z_far": np.array([0.6, 0.4])})[0]           # z_values order: far to near
+    density = np.random.default_rng(1).normal(0, 0.1, (2, hp.nside2npix(16)))     # float64: double computation
+    f64, f32 = (maps.compute_lensing_fields(density, shells, pars, 16, do_kappa=True, do_IA=True, dtype=dt)
+                for dt in (None, np.float32))
+    for k in ("kappa", "gamma", "IA_shear"):      # same computation, storage rounded once
+        assert f64[k].dtype in (np.float64, np.complex128)
+        assert f32[k].dtype == (np.complex64 if f64[k].dtype.kind == "c" else np.float32)
+        assert np.array_equal(f32[k], f64[k].astype(f32[k].dtype))
 
 
 # ---------------------------------------------------------------------------

@@ -5,12 +5,14 @@
 # coincide on a node.  Extracted tarball members and, after the mocks, the IA halo lightcone are deleted
 # (--cleanup).  Finished stages (STAGE_done.json) are skipped, so resubmitting resumes.
 #
-# usage: STAGE=prep|baryons|mocks sbatch -p CORES40 --exclusive -c 40 --mem=0 run_node.sh SUITE MANIFEST
-#   env: WORKERS, NPROC (processes per simulation), MOCK_PROCS, MODELS (default "halo nla"), LFM, TAR_ROOT
-# Defaults per stage: 40-core / 322 GB node benchmark, 2026-12-01 (runsW run008/run009 from the tarballs):
-#   prep     3 x 13   ~1350 s for 3 simulations, I/O bound (FoF tarball 82 GB per simulation)
-#   baryons  2 x 20   ~3200 s for 2 (lightcone extraction, both draws, kappa_CMB); node peak 298 GB -- 3 run out
-#   mocks    2 x 20, MOCK_PROCS 4   ~13500 s for 2 (2 draws x 4 rotations, halo IA + NLA); node peak 256 GB
+# usage: STAGE=prep|baryons|mocks sbatch -p PART --exclusive -c CORES --mem=0 run_node.sh SUITE MANIFEST
+#   env: WORKERS, NPROC (processes per simulation), MOCK_PROCS, MODELS (default auto: halo + NLA for LCDM, halo only otherwise), SAVE_EXTRA
+#        ("noiseless noise" for validation subsets), FLOAT32 (default "outputs"), STALL_S, LFM, TAR_ROOT
+# Workers per stage and partition (node memory bounds them; no memory cgroup on Hypatia, so an over-subscribed
+# node loses a forked worker to the OOM killer and the simulation stalls -> watchdog below):
+#   CORES40 (40 c, 315 GB) and RCIF (40 c, 376 GB), measured 2026-12-01/02:
+#     prep 3, baryons 2 (node peak 298 GB; 3 ran out of memory), mocks 2 x MOCK_PROCS 4 (peak 256 GB)
+#   CORES64 (64 c, 503 GB): prep 4, baryons 3, mocks 3 x MOCK_PROCS 4 (provisional until the CORES64 benchmark)
 #SBATCH -J dd_node
 #SBATCH -N 1
 #SBATCH -n 1
@@ -21,24 +23,42 @@ set -euo pipefail
 suite="${1:?usage: run_node.sh SUITE MANIFEST}"
 manifest="${2:?usage: run_node.sh SUITE MANIFEST}"
 STAGE=${STAGE:?STAGE=prep|baryons|mocks}
-case "$STAGE" in
-    prep)    WORKERS=${WORKERS:-3} ;;
-    baryons) WORKERS=${WORKERS:-2} ;;
-    mocks)   WORKERS=${WORKERS:-2}; MOCK_PROCS=${MOCK_PROCS:-4} ;;
-    *) echo "unknown STAGE $STAGE"; exit 1 ;;
+PART=${SLURM_JOB_PARTITION:-CORES40}
+case "$PART:$STAGE" in
+    CORES64:prep) w=4 ;;  CORES64:baryons) w=3 ;;  CORES64:mocks) w=3 ;;
+    *:prep)       w=3 ;;  *:baryons)       w=2 ;;  *:mocks)       w=2 ;;
 esac
+case "$STAGE" in prep|baryons|mocks) ;; *) echo "unknown STAGE $STAGE"; exit 1 ;; esac
+WORKERS=${WORKERS:-$w}
 CPUS=${SLURM_CPUS_PER_TASK:-$(nproc)}
 NPROC=${NPROC:-$(( CPUS / WORKERS ))}
-MOCK_PROCS=${MOCK_PROCS:-1}
-MODELS=${MODELS:-halo nla}
+MOCK_PROCS=${MOCK_PROCS:-4}
+MODELS=${MODELS:-auto}              # auto: halo + NLA for LCDM simulations, halo only for wCDM / w0waCDM
+FLOAT32=${FLOAT32:-outputs}
+STALL_S=${STALL_S:-7200}            # no log output for this long: a forked worker was killed, end the job
 TAR_ROOT=${TAR_ROOT:-/share/gowerst/ucapwhi/GowerStreetExtendedSims/runs${suite}}
 source "${LFM:-/share/lustre/mgatti/LSS_forward_model}/Projects/des_decade_run/hypatia/env.sh"   # not dirname $0: sbatch runs a spool copy
 
-echo "job ${SLURM_JOB_ID:-local} on $(hostname): $(wc -l < "$manifest") simulations, stage $STAGE, $WORKERS workers" \
-     "x $NPROC processes, mock procs $MOCK_PROCS, models $MODELS"
+echo "job ${SLURM_JOB_ID:-local} on $(hostname) ($PART): $(wc -l < "$manifest") simulations, stage $STAGE," \
+     "$WORKERS workers x $NPROC processes, mock procs $MOCK_PROCS, models $MODELS, float32 $FLOAT32," \
+     "save extra ${SAVE_EXTRA:-none}"
 echo "package $(git -C "$LFM" rev-parse HEAD) ($(git -C "$LFM" rev-parse --abbrev-ref HEAD))"
+log=$(mktemp -p "${TMPDIR:-/tmp}" run_node.XXXX.log)
 start=$(date +%s)
-"$PY" -u "$LFM/Projects/des_decade_run/make_mocks.py" --manifest "$manifest" --workers "$WORKERS" --nproc "$NPROC" \
-    --mock-procs "$MOCK_PROCS" --stage "$STAGE" --models $MODELS --tar-root "$TAR_ROOT" --cleanup
-echo "wall $(( $(date +%s) - start )) s"
+setsid "$PY" -u "$LFM/Projects/des_decade_run/make_mocks.py" --manifest "$manifest" --workers "$WORKERS" --nproc "$NPROC" \
+    --mock-procs "$MOCK_PROCS" --stage "$STAGE" --models $MODELS --tar-root "$TAR_ROOT" --cleanup \
+    --float32 $FLOAT32 --save-extra ${SAVE_EXTRA:-} > >(tee "$log") 2>&1 &
+pid=$!                              # session leader: kill -- -$pid reaches the forked workers and their pools
+while kill -0 $pid 2>/dev/null; do
+    sleep 300
+    if (( $(date +%s) - $(stat -c %Y "$log") > STALL_S )); then
+        echo "WATCHDOG: no output for ${STALL_S} s (a worker was probably killed); stopping. Resubmit to resume."
+        kill -TERM -- -$pid || true; sleep 60; kill -KILL -- -$pid 2>/dev/null || true
+        break
+    fi
+done
+wait $pid && rc=0 || rc=$?
+rm -f "$log"
+echo "wall $(( $(date +%s) - start )) s, exit $rc"
 [[ -n "${SLURM_JOB_ID:-}" ]] && sacct -j "$SLURM_JOB_ID" --format=JobID,Elapsed,MaxRSS,TotalCPU,State || true
+exit $rc
