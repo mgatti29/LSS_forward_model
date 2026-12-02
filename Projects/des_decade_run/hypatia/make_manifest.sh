@@ -6,6 +6,7 @@ set -euo pipefail
 suite="${1:?usage: make_manifest.sh SUITE [N_PER_FILE]}"
 per="${2:-2}"
 base="${MOCKS_BASE:-/share/lustre/mgatti/mocks}/runs${suite}"
+TAR_ROOT=${TAR_ROOT:-/share/gowerst/ucapwhi/GowerStreetExtendedSims/runs${suite}}
 out="manifests/runs${suite}"
 mkdir -p "$out"
 : > "$out/todo.txt"
@@ -14,9 +15,16 @@ for d in "$base"/run*; do
     [[ -d "$d" ]] || continue
     [[ -f "$d/mocks_done.json" ]] && continue
     ok=1
-    for f in delta_b_1024_0.npy delta_b_1024_1.npy run.00100.lightcone.npy control.par z_values.txt; do
+    for f in delta_b_1024_0.npy delta_b_1024_1.npy control.par z_values.txt; do
         [[ -e "$d/$f" ]] || { echo "$d missing $f" >> "$out/missing_inputs.txt"; ok=0; }
     done
+    # lightcone shells (kappa_CMB) and FoF (halo IA) come from the tarballs unless already prepared
+    run=$(basename "$d")
+    if [[ ! -f "$d/prep_done.json" ]]; then
+        for f in "$TAR_ROOT/${run}.tar.gz" "$TAR_ROOT/${run}.fof.tar.gz"; do
+            [[ -e "$f" ]] || { echo "$d missing $f" >> "$out/missing_inputs.txt"; ok=0; }
+        done
+    fi
     (( ok )) && echo "$d" >> "$out/todo.txt"
 done
 rm -f "$out"/todo_[0-9]*

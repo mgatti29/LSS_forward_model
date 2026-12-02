@@ -3,11 +3,17 @@
 
 One call processes one simulation directory:
 
-1. IA halo lightcone (only for IA model 'halo'): halo_catalog_ia.parquet (z < 2, M > 1e12 Msun, halo shapes).
-   On Hypatia the FoF files are first extracted from the run's FoF tarball (only the steps with z < 2) and
-   deleted afterwards (--fof-tar, --cleanup).
-2. For every baryon realisation b (delta_b_1024_{b}.npy, NOT recomputed unless --make-baryons):
-   lensing fields; for every rotation r:
+Three stages (--stage prep | baryons | mocks, or all), each restartable (STAGE_done.json):
+
+1. prep: IA halo lightcone halo_catalog_ia.parquet (z < 2, M > 1e12 Msun, halo shapes).  On Hypatia the FoF files
+   are first extracted from the run's FoF tarball (only the steps with z < 2) and deleted afterwards (--fof-tar,
+   --cleanup).
+2. baryons: lightcone shells z <= 2 (extracted from the run tarball, --lightcone-tar), baryonified density of both
+   draws (delta_b_1024_{b}.npy; halos M_FoF > 1e13 Msun, z < 1 of the IA halo lightcone; shells without particle
+   files are one seeded lognormal realisation per simulation, shared by the draws), then kappa_CMB (NSIDE 2048,
+   ell <= 4096, noiseless, full sky, simulation frame -- apply the mock rotation when cutting a footprint):
+   kappa_cmb_2048_{dmo,b0,b1}.npy (maps.make_kappa_cmb).
+3. mocks: for every baryon realisation b, lensing fields; for every rotation r:
      * nuisance draws, shared by the IA models (nuisance_b{b}_r{r}.npy): per sample n(z)/m (row of the paired
        realisations for mdet and BFD, Gaussian dz/m for DECADE), SC v2 bias per bin + slope, noise seeds;
      * IA draw per model (IA_params_{model}_b{b}_r{r}.npy), shared by the four samples.  Halo model: population
@@ -18,26 +24,32 @@ One call processes one simulation directory:
        fraction of capped pixels per bin is stored as ia_noise_fraction.  NLA: A_IA, eta_IA (IA_model 'NLA').
      * mocks mock_{model}_b{b}_r{r}_{sample}.npy (observed pixels only, float32).
    The parameter files are written once and re-used on re-runs, like sys_baryo_{b}.npy for the baryons.
-3. kappa_CMB (NSIDE 2048, ell <= 4096, noiseless, full sky, in the simulation frame -- apply the mock rotation
-   when cutting a footprint): kappa_cmb_2048_{dmo,b0,b1}.npy (maps.make_kappa_cmb).
-4. DONE marker (mocks_done.json) with timings and the package git hash.
+   DONE marker mocks_done.json with timings and the package git hash.
+
+Halo-lightcone provenance: an existing halo catalogue (IA or baryonification) is reused only if it carries the
+lss_forward_model.halo_lightcone.* metadata of the fixed save_halocatalog (main 4d63ea9); older ones are refused.
+An existing delta_b_1024_{b}.npy baryonified from a pre-fix catalogue is used only with --legacy-delta-b, and its
+status ('current'/'legacy') is recorded in every mock, in kappa_cmb_2048_meta.json and in mocks_done.json.
 
 Seeds are stable hashes of (simulation id, purpose, b, r, sample), so a re-run reproduces every draw.
 
 usage: make_mocks.py SIM [--out DIR] [--models halo nla] [--samples DESY6 BFD NGC SGC] [--baryons 0 1]
-                         [--rots 0 1 2 3] [--halo-catalog PATH] [--fof-tar PATH] [--make-baryons]
-                         [--no-kappa-cmb] [--cleanup]
+                         [--rots 0 1 2 3] [--stage all|prep|baryons|mocks] [--halo-catalog PATH]
+                         [--fof-tar PATH] [--lightcone-tar PATH] [--no-kappa-cmb] [--cleanup]
 """
 import argparse
 import copy
 import gc
 import hashlib
 import json
+import multiprocessing
 import os
+import resource
+import shutil
 import subprocess
 import sys
-import tarfile
 import time
+import traceback
 from pathlib import Path
 
 import healpy as hp
@@ -48,13 +60,12 @@ PACKAGE = HERE.parents[1]
 sys.path.insert(0, str(PACKAGE))
 from LSS_forward_model.bfd_utils import bfd_expected_counts, make_BFD_sample           # noqa: E402
 from LSS_forward_model.cosmology import read_sims_params, recover_shell_info           # noqa: E402
-from LSS_forward_model.halo_ia import build_IA_halo_sources_from_catalog, make_halo_IA_numerator  # noqa: E402
-from LSS_forward_model.halos import save_halocatalog                                   # noqa: E402
+from LSS_forward_model.halo_ia import make_halo_IA_numerators                          # noqa: E402
+from LSS_forward_model.halos import load_halo_catalog, save_halocatalog                # noqa: E402
 from LSS_forward_model.lensing import make_WL_sample                                   # noqa: E402
 from LSS_forward_model.maps import (apply_nz_shifts_and_build_shells, build_shells,    # noqa: E402
                                     compute_lensing_fields, convert_to_pix_coord, draw_params_from_specs,
-                                    rotate_and_rebin,
-                                    load_and_baryonify_gower_st_shells, load_or_save_updated_params,
+                                    rotate_and_rebin, fork_pool, baryonify_density_shells, load_or_save_updated_params,
                                     make_kappa_cmb)
 from LSS_forward_model.source_clustering import fracdet_map, load_SC_calibration       # noqa: E402
 
@@ -67,17 +78,23 @@ IA_CFG = json.loads((CONFIG/'ia_priors.json').read_text())
 SC_CFG = json.loads((CONFIG/'sc_priors.json').read_text())
 INPUTS_CFG = json.loads((CONFIG/'large_inputs.json').read_text())
 STAGE = Path(os.environ.get('DES_DECADE_INPUTS', '/global/cfs/cdirs/m5099/des_decade_run_inputs'))
-# baryonification used for the existing Hypatia delta_b_1024_{b}.npy (only with --make-baryons)
-BARYONS = {'enabled': True, 'max_z_halo_catalog': 1, 'mass_cut': 13.2, 'do_tSZ': False,
+# baryonification (stage baryons): halos with z < 1 and FoF M > 10^13 Msun (physical Msun: the FoF masses are
+# fof_mass_unit_Msun = rho_crit,0 L^3, no h; no_calib = FoF mass used as M).  The existing (legacy) Hypatia
+# delta_b_1024_{b}.npy used mass_cut 13.2 (~10^13 Msun/h) with the pre-fix halo lightcone.
+BARYONS = {'enabled': True, 'max_z_halo_catalog': 1, 'mass_cut': 13.0, 'do_tSZ': False,
            'base_params_path': str(PACKAGE/'Data'/'Baryonification_default_parameters.npy')}
 BARYON_PRIORS = {'M_c': (12.5, 15.5, 'log10'), 'theta_ej': (3.0, 10.0, 'lin'), 'eta': (-2.0, -0.1, 'log10')}
 MAX_REJECTIONS = 50
 FOOTPRINT_NSIDE, FOOTPRINT_RINGS = 32, 2        # IA hosts populated in the rotated footprint + ~3.7 deg margin
 NPROC = len(os.sched_getaffinity(0))           # cores of this task (set by --nproc)
+BARYON_PROCS = 32                               # baryonification processes per simulation (~5 GB each)
+
+
+LOG_TAG = ['']                                  # simulation being processed (several per process with --workers)
 
 
 def log(*args):
-    print(time.strftime('%H:%M:%S'), *args, flush=True)
+    print(time.strftime('%H:%M:%S'), f'[{LOG_TAG[0]}]' if LOG_TAG[0] else '', *args, flush=True)
 
 
 def stable_seed(*parts):
@@ -86,6 +103,50 @@ def stable_seed(*parts):
 
 def large_input(key):
     return STAGE/INPUTS_CFG['files'][key]['file']
+
+
+HALO_LC_KEY = 'lss_forward_model.halo_lightcone.'
+
+
+def halo_lightcone_provenance(path):
+    """The lss_forward_model.halo_lightcone.* key-value metadata written by save_halocatalog since the
+    halo-lightcone units fix (main 4d63ea9).  Empty for catalogues built before it: on Gower St / Hypatia
+    shell tables (cmd_* in Mpc/h) those took halos from the wrong snapshots and stop at z ~ 0.6-1.2."""
+    import pyarrow.parquet as pq
+    meta = pq.ParquetFile(str(path)).metadata.metadata or {}        # file footer key-value metadata
+    return {k.decode()[len(HALO_LC_KEY):]: v.decode() for k, v in meta.items() if k.decode().startswith(HALO_LC_KEY)}
+
+
+def require_current_halo_catalog(path, what):
+    prov = halo_lightcone_provenance(path)
+    if 'distance_convention' not in prov:
+        raise RuntimeError(f'{path} ({what}) was built before the halo-lightcone units fix (no '
+                           f'{HALO_LC_KEY}* metadata): its halos may come from the wrong snapshots. Move it aside '
+                           f'and rebuild it; it is not reused.')
+    log(f'{what}: {path.name} built with the fixed lightcone code', prov)
+    return prov
+
+
+def delta_b_status(dens_path, halo_catalog):
+    """'current' if a halo catalogue it may come from (halo_catalog.parquet next to delta_b, or the IA halo
+    lightcone HALO_CATALOG used by the baryon stage) has the fixed-code provenance and is not newer than it;
+    otherwise 'legacy' (baryonified from a pre-fix halo lightcone, e.g. the March 2026 runsW fields)."""
+    for cat in (dens_path.parent/'halo_catalog.parquet', halo_catalog):
+        if (cat.exists() and 'distance_convention' in halo_lightcone_provenance(cat)
+                and cat.stat().st_mtime <= dens_path.stat().st_mtime):
+            return 'current'
+    return 'legacy'
+
+
+def check_delta_b(dens_path, args, halo_catalog):
+    status = delta_b_status(dens_path, halo_catalog)
+    if status == 'legacy' and not args.legacy_delta_b:
+        raise RuntimeError(f'{dens_path} was baryonified from a halo lightcone built before the units fix (wrong '
+                           f'snapshots, z_max ~ 0.65 on Hypatia). Pass --legacy-delta-b to use it anyway (recorded '
+                           f'in the outputs), or rebaryonify.')
+    if status == 'legacy':
+        log(f'WARNING: using legacy baryonified density {dens_path.name} (--legacy-delta-b)')
+    return status
 
 
 def load_or_draw(path, draw):
@@ -307,22 +368,98 @@ def make_mock(sample, model, ia, halo_IA, sims_parameters, nuisance, zeff, ngal,
     return out, frac
 
 
-def population_for(sample, nuisance, population, shells_info, sims_parameters, cosmo_bundle, halo_catalog, rot):
-    z, nz_shifted, _, _ = shells_for(sample, nuisance, shells_info)
-    nz_total = np.sum(sample.bin_counts[:, None]*nz_shifted, axis=0)
+_FORKED = {}
+
+
+def _forked_call(job):
+    key, k = job
+    return _FORKED[key](k)
+
+
+class ForkedMap:
+    """[fn(k) for k in range(n)] computed in PROCS forked, OpenMP-single-threaded workers (maps.fork_pool), started at
+    construction (the workers see the parent's memory at that moment); .get() returns the results in order.  The
+    mock makers seed their own generators (make_mock), so the results do not depend on PROCS.  PROCS <= 1: serial,
+    computed in .get()."""
+
+    def __init__(self, fn, n, procs):
+        self.fn, self.n, self.pool = fn, n, None
+        if procs > 1 and n > 1:
+            key = id(self)
+            _FORKED[key] = fn
+            self.pool = fork_pool(min(procs, n))
+            del _FORKED[key]
+            self.res = self.pool.map_async(_forked_call, [(key, k) for k in range(n)], chunksize=1)
+
+    def get(self):
+        if self.pool is None:
+            return [self.fn(k) for k in range(self.n)]
+        try:
+            return self.res.get()
+        finally:
+            self.pool.close()
+            self.pool.join()
+
+
+def bfd_first(samples, names):
+    """Longest mocks (BFD) first, so they do not finish last in a pool."""
+    return sorted(names, key=lambda s: not samples[s].is_bfd)
+
+
+def nuisance_for(out, samples, names, sim_id, b, r):
+    """Nuisance draws of (draw, rotation) for samples NAMES, stored in nuisance_b{b}_r{r}.npy."""
+    nuis_path = out/f'nuisance_b{b}_r{r}.npy'
+
+    def draw_nuisance():
+        return {s: samples[s].draw_nuisance(np.random.default_rng(stable_seed(sim_id, 'nuisance', b, r, s)))
+                for s in names}
+    nuisance, existed = load_or_draw(nuis_path, draw_nuisance)
+    for s in names:          # samples added after the first run
+        if s not in nuisance:
+            nuisance[s] = samples[s].draw_nuisance(np.random.default_rng(stable_seed(sim_id, 'nuisance', b, r, s)))
+            existed = False
+    if not existed:
+        np.save(nuis_path, nuisance)
+    return nuisance
+
+
+def halo_target(sample, nuisance, geometry, ia, rot):
+    """make_halo_IA_numerators target of one sample: its n(z) draw, footprint, IA parameters and seeds."""
+    z, nz_shifted, _, ngal = geometry
     fixed = IA_CFG['halo']['fixed']
-    pop = dict(f_c=population['f_c'], f_sat=population['f_sat'], sigma_logM=fixed['sigma_logM'], alpha=fixed['alpha'])
-    return build_IA_halo_sources_from_catalog(
-        path_halo_cat=str(halo_catalog), sims_parameters=sims_parameters, halo_catalog_log10mass_cut=LOG10_MASS_IA,
-        total_number_counts=sample.bin_counts.sum()/sample.fsky, nz_redshift=z, nz=nz_total,
-        shells_info=shells_info, model_parameters={'population': pop, 'ia': {}}, cosmo_bundle=cosmo_bundle,
-        seed=nuisance['population_seed'], virtual_halos=fixed['virtual_halos'], show_progress=False,
-        footprint=sample.footprint(rot), nproc=min(32, NPROC))
+    pop = dict(f_c=ia['f_c'], f_sat=ia['f_sat'], sigma_logM=fixed['sigma_logM'], alpha=fixed['alpha'])
+    return dict(total_number_counts=sample.bin_counts.sum()/sample.fsky, nz_redshift=z,
+                nz=np.sum(sample.bin_counts[:, None]*nz_shifted, axis=0), model_parameters={'population': pop, 'ia': {}},
+                ia_parameters=ia_block(ia), ngal_glass=ngal, seed=nuisance['population_seed'],
+                bin_counts=sample.bin_counts, bin_seed=nuisance['bin_seed'], footprint=sample.footprint(rot))
+
+
+def halo_numerators(keys, targets, halo_catalog, sims_parameters, cosmo_bundle, shells_info):
+    """{key: halo-IA numerator}, keys (draw, rotation, sample): the samples of a copy are made together (one
+    catalogue read), the copies in parallel."""
+    groups = {}
+    for k, key in enumerate(keys):
+        groups.setdefault(key[:2], []).append(k)
+    return {keys[k]: hia for k, hia in make_halo_IA_numerators(
+        targets, str(halo_catalog), sims_parameters, LOG10_MASS_IA, shells_info, cosmo_bundle, NSIDE,
+        virtual_halos=IA_CFG['halo']['fixed']['virtual_halos'], groups=list(groups.values()),
+        nproc=max(1, min(len(groups), NPROC)))}
 
 
 # ------------------------------------------------------------------------------------------------------------
 # per simulation
 # ------------------------------------------------------------------------------------------------------------
+
+def nla_params(out, sim_id, b, r):
+    """NLA amplitudes of (b, r): drawn once from the (sim, b, r) seed and stored in IA_params_nla_b{b}_r{r}.npy."""
+    rng = np.random.default_rng(stable_seed(sim_id, 'IA', 'nla', b, r))
+    ia, existed = load_or_draw(out/f'IA_params_nla_b{b}_r{r}.npy', lambda: dict(
+        draw_uniform(rng, IA_CFG['nla_comparison']['parameters']), IA_model='NLA',
+        redshift_pivot=IA_CFG['nla_comparison']['fixed']['redshift_pivot']))
+    if not existed:
+        np.save(out/f'IA_params_nla_b{b}_r{r}.npy', ia)
+    return ia
+
 
 def git_hash():
     try:
@@ -331,109 +468,251 @@ def git_hash():
         return 'unknown'
 
 
-def extract_fof(tar_path, sim, steps):
-    """Extract fof/run.NNNNN.fofstats.0 of the requested steps into SIM/fof."""
-    wanted = {f'run.{int(s):05d}.fofstats.0' for s in steps}
-    (sim/'fof').mkdir(exist_ok=True)
-    with tarfile.open(tar_path, 'r:*') as tar:
-        for member in tar:
-            name = Path(member.name).name
-            if member.isfile() and name in wanted:
-                member.name = name
-                tar.extract(member, sim/'fof')
-    return sorted((sim/'fof').glob('run.*.fofstats.0'))
+def extract_members(tar_path, names, dest):
+    """Extract the members of TAR_PATH whose file name is in NAMES into DEST (flat), with GNU tar (+ pigz if
+    available).  Files are extracted into DEST/_extracting and moved into DEST only once tar has finished, so an
+    interrupted extraction never leaves truncated files behind.  Returns a handle; .wait() -> list of paths."""
+    dest = Path(dest)
+    dest.mkdir(parents=True, exist_ok=True)
+    todo = sorted(n for n in set(names) if not (dest/n).exists())
+    have = [dest/n for n in sorted(set(names)) if (dest/n).exists()]
+
+    class Handle:
+        def __init__(self, proc, tmp):
+            self.proc, self.tmp = proc, tmp
+
+        def wait(self):
+            if self.proc is None:
+                return have
+            rc = self.proc.wait()
+            found = {f.name: f for f in self.tmp.rglob('*') if f.is_file() and f.name in todo}
+            missing = [n for n in todo if n not in found]
+            if missing:
+                raise RuntimeError(f'{tar_path}: tar exit {rc}, {len(missing)} members not extracted, '
+                                   f'e.g. {missing[:3]}')
+            for n, f in found.items():
+                os.replace(f, dest/n)
+            subprocess.run(['rm', '-rf', str(self.tmp)], check=False)
+            return have + [dest/n for n in todo]
+
+    if not todo:
+        return Handle(None, None)
+    tmp = dest/'_extracting'
+    subprocess.run(['rm', '-rf', str(tmp)], check=False)          # leftovers of an interrupted run
+    tmp.mkdir()
+    (tmp/'.members').write_text('\n'.join(todo) + '\n')
+    # --no-anchored: a name matches the last components of the member path (./runNNN/..., ./fof/...)
+    gz = ['--use-compress-program=pigz'] if shutil.which('pigz') else ['-z']
+    cmd = ['tar', '-x', *gz, '-f', str(tar_path), '-C', str(tmp), '--no-anchored', '-T', str(tmp/'.members')]
+    return Handle(subprocess.Popen(cmd, stderr=subprocess.DEVNULL), tmp)
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('sim', type=Path)
-    ap.add_argument('--out', type=Path, help='output directory (default: the simulation directory)')
-    ap.add_argument('--sim-id', help='identifier for the seeds (default: <parent>/<name> of SIM)')
-    ap.add_argument('--models', nargs='+', default=['halo'], choices=['halo', 'nla'])
-    ap.add_argument('--samples', nargs='+', default=['DESY6', 'BFD', 'NGC', 'SGC'])
-    ap.add_argument('--baryons', nargs='+', type=int, default=[0, 1])
-    ap.add_argument('--rots', nargs='+', type=int, default=[0, 1, 2, 3])
-    ap.add_argument('--halo-catalog', type=Path, help='IA halo lightcone (default OUT/halo_catalog_ia.parquet)')
-    ap.add_argument('--fof-tar', type=Path, help='FoF tarball to extract if SIM/fof is missing (Hypatia)')
-    ap.add_argument('--make-baryons', action='store_true', help='baryonify if delta_b_1024_{b}.npy is missing')
-    ap.add_argument('--no-kappa-cmb', action='store_true')
-    ap.add_argument('--cleanup', action='store_true', help='delete extracted FoF files and the IA halo lightcone')
-    ap.add_argument('--nproc', type=int, help='processes for the forked pools (default: cores of this task)')
-    args = ap.parse_args()
+def kappa_steps(shells, steps, z_born=2.0):
+    """Lightcone steps read by maps.make_kappa_cmb (native shells with upper edge <= z_born)."""
+    return [int(steps[i]) for i in range(len(shells)) if np.max(shells[i].za) <= z_born + 1e-6]
 
-    global NPROC
-    NPROC = args.nproc or NPROC
-    t_start = time.time()
-    timings = {}
-    sim = args.sim.resolve()
-    out = (args.out or sim).resolve()
+
+def prepare(sim, out, args, sims_parameters, shells_info, timings):
+    """Prep stage: the IA halo lightcone (z < 2, M > 1e12 Msun), also used by the baryon stage.  The FoF files are
+    extracted from the FoF tarball if needed and deleted after use (--cleanup).  Returns its path."""
+    halo_catalog = args.halo_catalog or out/'halo_catalog_ia.parquet'
+    if halo_catalog.exists():
+        require_current_halo_catalog(halo_catalog, 'IA halo lightcone')
+        return halo_catalog
+    t0 = time.time()
+    fof_job = None
+    ia_steps = np.asarray(shells_info['Step'])[np.asarray(shells_info['z_near']) < Z_MAX_IA]
+    has_parquet = any((sim/f'run.{int(s):05d}.fofstats.parquet').exists() for s in ia_steps)
+    names = [f'run.{int(s):05d}.fofstats.0' for s in ia_steps]
+    if not has_parquet and not all((sim/'fof'/n).exists() for n in names):
+        if args.fof_tar is None:
+            raise FileNotFoundError('no FoF catalogues: pass --fof-tar or --tar-root')
+        log('extracting FoF from', args.fof_tar)
+        fof_job = extract_members(args.fof_tar, names, sim/'fof')
+    extracted = fof_job.wait() if fof_job else []
+    timings['extract_fof'] = time.time() - t0
+    t1 = time.time()
+    log('building the IA halo lightcone', halo_catalog)
+    tmp_cat = halo_catalog.with_name(halo_catalog.stem + '.partial.parquet')
+    Path(f'{tmp_cat}.partial').unlink(missing_ok=True)      # left by an interrupted run (save_halocatalog refuses it)
+    save_halocatalog(shells_info, sims_parameters, max_redshift=Z_MAX_IA, halo_snapshots_path=str(sim),
+                     catalog_path=str(tmp_cat), log10_mass_limit=LOG10_MASS_IA, include_ia_shapes=True,
+                     nproc=min(32, NPROC))
+    os.replace(tmp_cat, halo_catalog)
+    timings['halo_lightcone'] = time.time() - t1
+    log(f'IA halo lightcone in {time.time() - t1:.0f} s, {halo_catalog.stat().st_size/1e9:.1f} GB')
+    if args.cleanup and fof_job:
+        for f in extracted:
+            f.unlink()
+        if not any((sim/'fof').iterdir()):
+            (sim/'fof').rmdir()
+    return halo_catalog
+
+
+def delta_b_paths(sim, out, baryons):
+    return {b: sim/f'delta_b_{NSIDE}_{b}.npy' if (sim/f'delta_b_{NSIDE}_{b}.npy').exists()
+            else out/f'delta_b_{NSIDE}_{b}.npy' for b in baryons}
+
+
+def make_baryons(sim, out, args, sims_parameters, cosmo_bundle, shells_info, shells, steps, sim_id, halo_catalog,
+                 timings):
+    """Baryon stage: the lightcone shells z <= 2 (extracted from the run tarball if needed, deleted after use with
+    --cleanup), the baryonified density of every missing draw (one pass over the shells for all draws; halos
+    M_FoF > 10^13 Msun, z < 1 from the IA halo lightcone), then kappa_CMB, which uses them."""
+    dens_paths = delta_b_paths(sim, out, args.baryons)
+    missing = [b for b in args.baryons if not dens_paths[b].exists()]
+    need_kappa = not args.no_kappa_cmb and not (out/'kappa_cmb_2048_dmo.npy').exists()
+    if not missing and not need_kappa:
+        return
+    t0 = time.time()
+    names = [f'run.{s:05d}.lightcone.npy' for s in kappa_steps(shells, steps)]
+    lc_dir, lc_job = sim, None
+    if not all((sim/n).exists() for n in names):
+        if args.lightcone_tar is None:
+            raise FileNotFoundError('no lightcone shells: pass --lightcone-tar or --tar-root')
+        lc_dir = out/'_lightcone'
+        log(f'extracting {len(names)} lightcone shells from', args.lightcone_tar)
+        lc_job = extract_members(args.lightcone_tar, names, lc_dir)
+        lc_job.wait()
+    timings['extract_lightcone'] = time.time() - t0
+
+    if missing:
+        require_current_halo_catalog(halo_catalog, 'IA halo lightcone')
+        t0 = time.time()
+        bpars = []
+        for b in missing:
+            np.random.seed(stable_seed(sim_id, 'baryons', b))       # draw_params_from_specs uses np.random
+            values = draw_params_from_specs(BARYON_PRIORS)
+            bpars.append(load_or_save_updated_params(str(out) + '/', BARYONS['base_params_path'], f'sys_baryo_{b}.npy',
+                                                     values)[0])
+            log(f'baryonifying draw {b}:', {k: float(v) for k, v in values.items()})
+        halos = load_halo_catalog(str(halo_catalog), cosmo_bundle['colossus_params'], sims_parameters,
+                                  BARYONS['mass_cut'], no_calib=True)
+        halos = {k: v[halos['z'] < BARYONS['max_z_halo_catalog']] for k, v in halos.items()}
+        for b, density in zip(missing, baryonify_density_shells(str(lc_dir) + '/', sims_parameters,
+                                                                cosmo_bundle['cosmo_pyccl'], halos, bpars, NSIDE,
+                                                                shells_info, shells, cosmo_bundle['pars_camb'],
+                                                                nproc=min(NPROC, BARYON_PROCS),
+                                                                # lognormal shells (z > 2, no particle files): one
+                                                                # realisation per simulation, shared by the draws
+                                                                seed=stable_seed(sim_id, 'lognormal shells'))):
+            np.save(dens_paths[b], density)
+        del halos, density
+        timings['baryonify'] = time.time() - t0
+        log(f'baryonified draws {missing} in {time.time() - t0:.0f} s')
+
+    if need_kappa:
+        t0 = time.time()
+        delta_b, delta_b_used = {}, {}
+        for b in args.baryons:
+            delta_b_used[b] = check_delta_b(dens_paths[b], args, halo_catalog)
+            delta_b[b] = np.load(dens_paths[b], mmap_mode='r')
+        kappa, meta = make_kappa_cmb(str(lc_dir), shells, steps, cosmo_bundle, delta_b=delta_b or None,
+                                     seed=stable_seed(sim_id, 'kappa_cmb'), nproc=min(16, NPROC))
+        meta['delta_b_halo_lightcone'] = {str(b): s for b, s in delta_b_used.items()}
+        for k, m in kappa.items():
+            np.save(out/f'kappa_cmb_2048_{"dmo" if k == "dmo" else f"b{k}"}.npy', m)
+        meta = {k: (np.asarray(v).tolist() if isinstance(v, (list, np.ndarray)) else v) for k, v in meta.items()}
+        (out/'kappa_cmb_2048_meta.json').write_text(json.dumps(meta, indent=1, default=float) + '\n')
+        del kappa, delta_b
+        timings['kappa_cmb'] = time.time() - t0
+        log(f'kappa_CMB in {time.time() - t0:.0f} s', meta.get('transfer'))
+    if args.cleanup and lc_job:
+        subprocess.run(['rm', '-rf', str(lc_dir)], check=False)
+
+
+def stage_done(out, name, sim, sim_id, timings):
+    (out/f'{name}_done.json').write_text(json.dumps(dict(sim=str(sim), sim_id=sim_id, timings=timings,
+                                                          maxrss_gb=maxrss_gb(), git=git_hash(),
+                                                          finished=time.strftime('%Y-%m-%d %H:%M:%S')),
+                                                     indent=1) + '\n')
+    log(f'{name} done', json.dumps(timings))
+
+
+def process_sim(sim, args, samples, out=None, sim_id=None):
+    """Stages of one simulation, according to args.stage: prep (IA halo lightcone), baryons (baryonified density
+    of both draws, kappa_CMB), mocks; 'all' runs the three in turn.  Finished stages (STAGE_done.json) are skipped."""
+    sim = sim.resolve()
+    out = (out or sim).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    sim_id = args.sim_id or f'{sim.parent.name}/{sim.name}'
-    log('simulation', sim, 'id', sim_id, 'output', out)
+    sim_id = sim_id or f'{sim.parent.name}/{sim.name}'
+    LOG_TAG[0] = sim_id
+    stages = ['prep', 'baryons', 'mocks'] if args.stage == 'all' else [args.stage]
+    stages = [s for s in stages if not (out/f'{s}_done.json').exists()]
+    if not stages:
+        log(f'{args.stage} already done')
+        return
+    log('simulation', sim, 'id', sim_id, 'output', out, 'stages', stages)
 
     sims_parameters, cosmo_bundle = read_sims_params(str(sim) + '/')
     shells_info = recover_shell_info(str(sim/'z_values.txt'), max_z=49)
     shells, _, _ = build_shells(shells_info)
     steps = np.asarray(shells_info['Step'])[::-1]
+    sim_args = copy.copy(args)
+    if args.tar_root is not None:          # per-simulation tarballs: TAR_ROOT/runNNN{.fof,}.tar.gz
+        sim_args.fof_tar = args.fof_tar or args.tar_root/f'{sim.name}.fof.tar.gz'
+        sim_args.lightcone_tar = args.lightcone_tar or args.tar_root/f'{sim.name}.tar.gz'
 
-    # 1. IA halo lightcone ---------------------------------------------------------------------------------
     halo_catalog = args.halo_catalog or out/'halo_catalog_ia.parquet'
-    extracted = []
-    if 'halo' in args.models and not halo_catalog.exists():
-        t0 = time.time()
-        z_near = np.asarray(shells_info['z_near'])
-        ia_steps = np.asarray(shells_info['Step'])[z_near < Z_MAX_IA]
-        has_parquet = any((sim/f'run.{int(s):05d}.fofstats.parquet').exists() for s in ia_steps)
-        if not has_parquet and not (sim/'fof').exists():
-            if args.fof_tar is None:
-                raise FileNotFoundError('no FoF catalogues: pass --fof-tar')
-            log('extracting FoF from', args.fof_tar)
-            extracted = extract_fof(args.fof_tar, sim, ia_steps)
-        log('building the IA halo lightcone', halo_catalog)
-        save_halocatalog(shells_info, sims_parameters, max_redshift=Z_MAX_IA, halo_snapshots_path=str(sim),
-                         catalog_path=str(halo_catalog), log10_mass_limit=LOG10_MASS_IA, include_ia_shapes=True)
-        timings['halo_lightcone'] = time.time() - t0
+    if 'prep' in stages:
+        timings = {}
+        halo_catalog = prepare(sim, out, sim_args, sims_parameters, shells_info, timings)
+        stage_done(out, 'prep', sim, sim_id, timings)
+    elif not halo_catalog.exists() and ('baryons' in stages or 'halo' in args.models):
+        raise FileNotFoundError(f'{halo_catalog} missing: run --stage prep first')
+    if 'baryons' in stages:
+        timings = {}
+        make_baryons(sim, out, sim_args, sims_parameters, cosmo_bundle, shells_info, shells, steps, sim_id,
+                     halo_catalog, timings)
+        stage_done(out, 'baryons', sim, sim_id, timings)
+    if 'mocks' not in stages:
+        return
+    if 'halo' in args.models:
+        require_current_halo_catalog(halo_catalog, 'IA halo lightcone')
+    timings, delta_b_used = {}, {}
+    dens_paths = delta_b_paths(sim, out, args.baryons)
+    missing = [b for b in args.baryons if not dens_paths[b].exists()]
+    if missing:
+        raise FileNotFoundError(f'{dens_paths[missing[0]]} missing: run --stage baryons first')
+    t_mocks = time.time()
 
-    # samples ------------------------------------------------------------------------------------------------
-    t0 = time.time()
-    samples = {name: Sample(name) for name in args.samples}
-    timings['load_samples'] = time.time() - t0
-
-    # 2. mocks -----------------------------------------------------------------------------------------------
-    rejections = {}
+    halo_ia, halo_params, rejections = {}, {}, {}
     for b in args.baryons:
         todo = [(model, r, s) for model in args.models for r in args.rots for s in args.samples
                 if not (out/f'mock_{model}_b{b}_r{r}_{s}.npy').exists()]
-        dens_path = sim/f'delta_b_{NSIDE}_{b}.npy'
-        if not dens_path.exists():
-            dens_path = out/f'delta_b_{NSIDE}_{b}.npy'
-        if not todo and dens_path.exists():
-            continue
-        t0 = time.time()
-        p_b = copy.deepcopy(sims_parameters)
-        if not dens_path.exists():
-            if not args.make_baryons:
-                raise FileNotFoundError(f'{dens_path} missing (baryonified density; --make-baryons to create it)')
-            if out != sim:      # the package reads sys_baryo_{b}.npy and writes the catalogue next to the particles
-                raise ValueError('--make-baryons needs --out = SIM (use a directory of symlinks to the particles)')
-            np.random.seed(stable_seed(sim_id, 'baryons', b))       # draw_params_from_specs uses np.random
-            baryons = dict(BARYONS, filename_new_params=f'sys_baryo_{b}.npy',
-                           values_to_update=draw_params_from_specs(BARYON_PRIORS))
-            load_or_save_updated_params(str(out) + '/', baryons['base_params_path'],
-                                        baryons['filename_new_params'], baryons['values_to_update'])
-            log(f'baryonifying draw {b}:', {k: float(v) for k, v in baryons['values_to_update'].items()})
-            load_and_baryonify_gower_st_shells(str(sim) + '/', p_b, cosmo_bundle, baryons, NSIDE, shells_info, shells,
-                                               dens_path=str(dens_path), tsz_path=str(out/f'tsz_{NSIDE}_{b}.npy'),
-                                               halo_catalog_path=str(out/'halo_catalog.parquet'))
-            timings[f'baryonify_b{b}'] = time.time() - t0
         if not todo:
             continue
+
+        # halo-IA numerators of every pending (rotation, sample) of the draw, with the first IA draw of each copy:
+        # the copies in parallel, one draw at a time (all draws at once: +40 GB per simulation)
+        if 'halo' in args.models:
+            t0 = time.time()
+            keys, targets = [], []
+            for r in args.rots:
+                pending = [s for s in args.samples if not (out/f'mock_halo_b{b}_r{r}_{s}.npy').exists()]
+                if not pending:
+                    continue
+                nuisance = nuisance_for(out, samples, args.samples, sim_id, b, r)
+                rng = np.random.default_rng(stable_seed(sim_id, 'IA', 'halo', b, r))
+                stored, existed = load_or_draw(out/f'IA_params_halo_b{b}_r{r}.npy', lambda: halo_draw(rng))
+                halo_params[(b, r)] = stored, existed, rng
+                for s in (pending if existed else args.samples):
+                    keys.append((b, r, s))
+                    targets.append(halo_target(samples[s], nuisance[s], shells_for(samples[s], nuisance[s], shells_info),
+                                               stored, r))
+            halo_ia = halo_numerators(keys, targets, halo_catalog, sims_parameters, cosmo_bundle, shells_info)
+            timings[f'halo_numerators_b{b}'] = time.time() - t0
+            log(f'baryon draw {b}: {len(keys)} halo-IA numerators in {time.time() - t0:.0f} s')
+
+        dens_path = dens_paths[b]
+        p_b = copy.deepcopy(sims_parameters)
         for path in (sim/f'sys_baryo_{b}.npy', out/f'sys_baryo_{b}.npy'):
             if path.exists():                     # [bpar, sys]: record the baryon draw in the mock parameters
                 p_b.update(np.load(path, allow_pickle=True)[1])
                 break
         t0 = time.time()
-        density = np.load(dens_path)
+        delta_b_used[b] = check_delta_b(dens_path, args, halo_catalog)
+        density = np.load(dens_path, mmap_mode='r')   # read-only, page cache (not private)
         need_ia_shear = 'nla' in args.models
         fields = compute_lensing_fields(density, shells, cosmo_bundle['pars_camb'], NSIDE,
                                         do_kappa=False, do_shear=True, do_IA=need_ia_shear)
@@ -444,19 +723,20 @@ def main():
         for r in args.rots:
             if not any(t[1] == r for t in todo):
                 continue
-            nuis_path = out/f'nuisance_b{b}_r{r}.npy'
-
-            def draw_nuisance():
-                return {s: samples[s].draw_nuisance(np.random.default_rng(stable_seed(sim_id, 'nuisance', b, r, s)))
-                        for s in args.samples}
-            nuisance, existed = load_or_draw(nuis_path, draw_nuisance)
-            for s in args.samples:          # samples added after the first run
-                if s not in nuisance:
-                    nuisance[s] = samples[s].draw_nuisance(np.random.default_rng(stable_seed(sim_id, 'nuisance', b, r, s)))
-                    existed = False
-            if not existed:
-                np.save(nuis_path, nuisance)
+            nuisance = nuisance_for(out, samples, args.samples, sim_id, b, r)
             geometry = {s: shells_for(samples[s], nuisance[s], shells_info) for s in args.samples}
+
+            # --mock-procs > 1: the NLA mocks of (b, r) start now in forked workers and run during the halo model
+            nla_job, nla_order = None, []
+            if getattr(args, 'mock_procs', 1) > 1 and 'nla' in args.models:
+                nla_order = bfd_first(samples, [s for s in args.samples
+                                                if not (out/f'mock_nla_b{b}_r{r}_{s}.npy').exists()])
+                if nla_order:
+                    ia_nla = nla_params(out, sim_id, b, r)
+                    nla_job = ForkedMap(lambda k: make_mock(samples[nla_order[k]], 'nla', ia_nla, None, p_b,
+                                                            nuisance[nla_order[k]], *geometry[nla_order[k]][2:],
+                                                            cosmo_bundle, fields, r)[0],
+                                        len(nla_order), args.mock_procs)
 
             for model in args.models:
                 pending = [s for s in args.samples if not (out/f'mock_{model}_b{b}_r{r}_{s}.npy').exists()]
@@ -464,42 +744,39 @@ def main():
                     continue
                 t0 = time.time()
                 ia_path = out/f'IA_params_{model}_b{b}_r{r}.npy'
-                rng = np.random.default_rng(stable_seed(sim_id, 'IA', model, b, r))
                 if model == 'nla':
-                    ia, existed = load_or_draw(ia_path, lambda: dict(
-                        draw_uniform(rng, IA_CFG['nla_comparison']['parameters']), IA_model='NLA',
-                        redshift_pivot=IA_CFG['nla_comparison']['fixed']['redshift_pivot']))
-                    if not existed:
-                        np.save(ia_path, ia)
+                    ia = nla_params(out, sim_id, b, r)
+                    done_nla = dict(zip(nla_order, nla_job.get())) if nla_job else {}
                     for s in pending:
                         _, _, zeff, ngal = geometry[s]
-                        mock, _ = make_mock(samples[s], model, ia, None, p_b, nuisance[s], zeff, ngal,
-                                            cosmo_bundle, fields, r)
+                        mock = done_nla.get(s)
+                        if mock is None:
+                            mock, _ = make_mock(samples[s], model, ia, None, p_b, nuisance[s], zeff, ngal,
+                                                cosmo_bundle, fields, r)
                         mock['IA_params'] = ia
+                        mock['delta_b_halo_lightcone'] = delta_b_used[b]
                         np.save(out/f'mock_{model}_b{b}_r{r}_{s}.npy', mock)
                         log(f'saved mock_{model}_b{b}_r{r}_{s}  A_IA {ia["A_IA"]:.3f} eta_IA {ia["eta_IA"]:.3f}')
                     timings[f'nla_b{b}_r{r}'] = time.time() - t0
                     continue
 
                 # halo model: populations (f_c, f_sat) fixed, marks redrawn until the noise budget is respected
-                stored, existed = load_or_draw(ia_path, lambda: halo_draw(rng))
-                populations = {}
-                for s in (args.samples if not existed else pending):
-                    t1 = time.time()
-                    populations[s] = population_for(samples[s], nuisance[s], stored, shells_info, p_b, cosmo_bundle,
-                                                    halo_catalog, r)
-                    log(f'population {s}: {len(populations[s]["redshift"]):,} model sources in {time.time() - t1:.0f} s')
+                stored, existed, rng = halo_params[(b, r)]
                 max_fraction = IA_CFG['halo']['noise_budget_rejection']['max_fraction']
                 attempts = stored.get('n_attempts', 1)
                 targets = args.samples if not existed else pending
                 while True:
                     ia = stored
-                    # IA numerators of all samples, then a cheap noise-budget pre-check before the map makers
+                    # IA numerators of all samples (made above for the first draw; redrawn marks: made again,
+                    # same populations), then a cheap noise-budget pre-check before the map makers
+                    if any((b, r, s) not in halo_ia for s in targets):
+                        halo_ia.update(halo_numerators(
+                            [(b, r, s) for s in targets],
+                            [halo_target(samples[s], nuisance[s], geometry[s], ia, r) for s in targets],
+                            halo_catalog, sims_parameters, cosmo_bundle, shells_info))
                     halo, pre = {}, {}
                     for s in targets:
-                        _, _, zeff, ngal = geometry[s]
-                        halo[s] = make_halo_IA_numerator(populations[s], ia_block(ia), density, ngal, NSIDE,
-                                                         bin_counts=samples[s].bin_counts, seed=nuisance[s]['bin_seed'])
+                        halo[s] = halo_ia.pop((b, r, s))
                         if not existed and max_fraction < 1:   # rejection disabled when superseded by the cap
                             pre[s] = samples[s].ia_noise_precheck(halo[s], r)
                             if pre[s] > max_fraction:
@@ -510,10 +787,20 @@ def main():
                             + '  ' + json.dumps({k: round(v, 4) for k, v in ia.items() if isinstance(v, float)}))
                     else:
                         mocks, worst = {}, {}
+                        done_halo = {}
+                        if getattr(args, 'mock_procs', 1) > 1:     # all targets at once; same decisions as serial
+                            order = bfd_first(samples, targets)
+                            done_halo = dict(zip(order, ForkedMap(
+                                lambda k: make_mock(samples[order[k]], model, ia, halo[order[k]], p_b,
+                                                    nuisance[order[k]], *geometry[order[k]][2:], cosmo_bundle,
+                                                    fields, r), len(order), args.mock_procs).get()))
                         for s in targets:
                             _, _, zeff, ngal = geometry[s]
-                            mocks[s], frac = make_mock(samples[s], model, ia, halo[s], p_b, nuisance[s], zeff, ngal,
-                                                       cosmo_bundle, fields, r)
+                            if s in done_halo:
+                                mocks[s], frac = done_halo.pop(s)
+                            else:
+                                mocks[s], frac = make_mock(samples[s], model, ia, halo[s], p_b, nuisance[s], zeff,
+                                                           ngal, cosmo_bundle, fields, r)
                             mocks[s]['ia_noise_fraction'] = frac
                             worst[s] = max(frac)
                             halo[s] = None
@@ -537,46 +824,129 @@ def main():
                     np.save(ia_path, stored)
                 for s, mock in mocks.items():
                     mock['IA_params'] = stored
+                    mock['delta_b_halo_lightcone'] = delta_b_used[b]
                     np.save(out/f'mock_{model}_b{b}_r{r}_{s}.npy', mock)
                     log(f'saved mock_{model}_b{b}_r{r}_{s}')
-                del populations, mocks
+                del mocks
                 gc.collect()
                 timings[f'halo_b{b}_r{r}'] = time.time() - t0
         del fields, density
         gc.collect()
 
-    # 3. kappa_CMB --------------------------------------------------------------------------------------------
-    if not args.no_kappa_cmb and not (out/'kappa_cmb_2048_dmo.npy').exists():
-        t0 = time.time()
-        delta_b = {}
-        for b in (0, 1):
-            for d in (sim, out):
-                if (d/f'delta_b_{NSIDE}_{b}.npy').exists():
-                    delta_b[b] = np.load(d/f'delta_b_{NSIDE}_{b}.npy', mmap_mode='r')
-                    break
-        kappa, meta = make_kappa_cmb(str(sim), shells, steps, cosmo_bundle, delta_b=delta_b or None,
-                                     seed=stable_seed(sim_id, 'kappa_cmb'), nproc=min(16, NPROC))
-        for k, m in kappa.items():
-            np.save(out/f'kappa_cmb_2048_{"dmo" if k == "dmo" else f"b{k}"}.npy', m)
-        meta = {k: (np.asarray(v).tolist() if isinstance(v, (list, np.ndarray)) else v) for k, v in meta.items()}
-        (out/'kappa_cmb_2048_meta.json').write_text(json.dumps(meta, indent=1, default=float) + '\n')
-        timings['kappa_cmb'] = time.time() - t0
-        log(f'kappa_CMB in {time.time() - t0:.0f} s', meta.get('transfer'))
-
-    # 4. cleanup + DONE --------------------------------------------------------------------------------------
-    if args.cleanup:
-        for f in extracted:
-            f.unlink()
-        if extracted and not any((sim/'fof').iterdir()):
-            (sim/'fof').rmdir()
-        if args.halo_catalog is None and halo_catalog.exists():
-            halo_catalog.unlink()
-    timings['total'] = time.time() - t_start
+    # 3. cleanup + DONE --------------------------------------------------------------------------------------
+    if args.cleanup and args.halo_catalog is None and halo_catalog.exists():
+        halo_catalog.unlink()
+    timings['total'] = time.time() - t_mocks
     done = dict(sim=str(sim), sim_id=sim_id, models=args.models, samples=args.samples, baryons=args.baryons,
-                rots=args.rots, rejections=rejections, timings=timings, git=git_hash(),
+                rots=args.rots, delta_b_halo_lightcone={str(k): v for k, v in delta_b_used.items()},
+                rejections=rejections, timings=timings, maxrss_gb=maxrss_gb(), git=git_hash(),
                 finished=time.strftime('%Y-%m-%d %H:%M:%S'))
     (out/'mocks_done.json').write_text(json.dumps(done, indent=1) + '\n')
     log('done', json.dumps(timings))
+
+
+def maxrss_gb():
+    """Peak RSS of this process and of its largest finished child (pools), GB."""
+    return {'self': resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/2**20,
+            'children': resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss/2**20}
+
+
+def worker(queue, args, samples):
+    # the parent stayed single-threaded (see main): this fresh child may start its own OpenMP/BLAS threads
+    from threadpoolctl import threadpool_limits
+    threadpool_limits(int(os.environ.get('OMP_NUM_THREADS', '1')))
+    while True:
+        sim = queue.get()
+        if sim is None:
+            return
+        try:
+            process_sim(sim, args, samples)
+        except Exception:
+            LOG_TAG[0] = str(sim)
+            log('FAILED\n' + traceback.format_exc())
+        gc.collect()
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('sims', type=Path, nargs='*', help='simulation directories')
+    ap.add_argument('--manifest', type=Path, help='file with one simulation directory per line (added to SIMS)')
+    ap.add_argument('--workers', type=int, default=1,
+                    help='simulations processed concurrently (forked workers sharing the catalogues)')
+    ap.add_argument('--stage', choices=['all', 'prep', 'baryons', 'mocks'], default='all',
+                    help='prep: IA halo lightcone; baryons: baryonified density (both draws) + kappa_CMB; '
+                         'mocks: shear mocks; all: the three in turn')
+    ap.add_argument('--out', type=Path, help='output directory (default: the simulation directory; one SIM only)')
+    ap.add_argument('--sim-id', help='identifier for the seeds (default: <parent>/<name> of SIM; one SIM only)')
+    ap.add_argument('--models', nargs='+', default=['halo'], choices=['halo', 'nla'])
+    ap.add_argument('--samples', nargs='+', default=['DESY6', 'BFD', 'NGC', 'SGC'])
+    ap.add_argument('--baryons', nargs='+', type=int, default=[0, 1])
+    ap.add_argument('--rots', nargs='+', type=int, default=[0, 1, 2, 3])
+    ap.add_argument('--halo-catalog', type=Path, help='IA halo lightcone (default OUT/halo_catalog_ia.parquet)')
+    ap.add_argument('--fof-tar', type=Path, help='FoF tarball to extract if SIM/fof is missing (one SIM only)')
+    ap.add_argument('--lightcone-tar', type=Path,
+                    help='tarball with run.NNNNN.lightcone.npy, for kappa_CMB if SIM has no shells (one SIM only)')
+    ap.add_argument('--tar-root', type=Path,
+                    help='directory with runNNN.tar.gz and runNNN.fof.tar.gz (Hypatia: .../runs<SUITE>)')
+    ap.add_argument('--no-kappa-cmb', action='store_true')
+    ap.add_argument('--legacy-delta-b', action='store_true',
+                    help='allow delta_b_1024_{b}.npy baryonified from a pre-fix halo lightcone (recorded in outputs)')
+    ap.add_argument('--cleanup', action='store_true',
+                    help='delete extracted FoF / lightcone files after use and the IA halo lightcone after the mocks')
+    ap.add_argument('--mock-procs', type=int, default=1,
+                    help='forked processes for the mock makers of one (draw, rotation): NLA and halo mocks run '
+                         'concurrently, results identical to 1 (default 1 = serial)')
+    ap.add_argument('--nproc', type=int, help='processes for the forked pools, per worker (default: cores / workers)')
+    args = ap.parse_args()
+
+    global NPROC
+    sims = list(args.sims)
+    if args.manifest:
+        sims += [Path(line.strip()) for line in args.manifest.read_text().splitlines() if line.strip()]
+    if not sims:
+        ap.error('no simulation given')
+    if len(sims) > 1 and (args.out or args.sim_id or args.fof_tar or args.lightcone_tar or args.halo_catalog):
+        ap.error('--out, --sim-id, --fof-tar, --lightcone-tar, --halo-catalog need a single SIM (use --tar-root)')
+    args.workers = max(1, min(args.workers, len(sims)))
+    NPROC = args.nproc or max(1, NPROC//args.workers)
+    log(f'{len(sims)} simulations, stage {args.stage}, {args.workers} workers x {NPROC} processes')
+
+    if args.workers > 1:
+        # libgomp is not fork-safe: a child forked after the parent ran an OpenMP region with >1 threads deadlocks
+        # in its own first one.  The parent therefore runs OpenMP/BLAS single-threaded until the workers are forked.
+        from threadpoolctl import threadpool_limits
+        threadpool_limits(1)
+    samples = {}
+    if args.stage in ('all', 'mocks'):
+        t0 = time.time()
+        samples = {name: Sample(name) for name in args.samples}
+        log(f'samples loaded in {time.time() - t0:.0f} s')
+        gc.collect()
+        # the catalogues live until exit: exclude them from later collections (whose full passes
+        # otherwise traverse them; in forked workers that also dirties copy-on-write pages)
+        gc.freeze()
+
+    if args.workers == 1:
+        for sim in sims:
+            try:
+                process_sim(sim, args, samples, out=args.out, sim_id=args.sim_id)
+            except Exception:
+                if len(sims) == 1:
+                    raise
+                LOG_TAG[0] = str(sim)
+                log('FAILED\n' + traceback.format_exc())
+        return
+    ctx = multiprocessing.get_context('fork')
+    queue = ctx.Queue()
+    for sim in sims:
+        queue.put(sim)
+    for _ in range(args.workers):
+        queue.put(None)
+    procs = [ctx.Process(target=worker, args=(queue, args, samples)) for _ in range(args.workers)]
+    for p in procs:
+        p.start()
+    for p in procs:
+        p.join()
 
 
 if __name__ == '__main__':

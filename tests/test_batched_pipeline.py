@@ -3,10 +3,11 @@
 * maps.baryonify_shell == BaryonForge BaryonifyShell.process(), bitwise, for several baryon parameter sets and
   epsilon_max values (baryonify_shell reads BaryonForge internals: model.interp_d, runner.mass_def);
 * maps.baryonify_density_shells keeps a shell without particle file at its own position;
-* maps.add_shells is reproducible for a given seed;
+* maps.add_shells is reproducible for a given seed and leaves the caller's CAMB parameters unmodified;
 * halo_ia.make_halo_IA_numerators == iter_IA_halo_sources + make_halo_IA_numerator target by target, for targets
   with different n(z) supports grouped in either order, with and without a shell_index column.
 """
+import copy
 import os
 
 import healpy as hp
@@ -104,8 +105,9 @@ def test_add_shells_seeded():
     pars.InitPower.set_params(As=2.1e-9, ns=SP["n_s"])
     shells = maps.build_shells({"Step": np.array([2, 1]), "z_near": np.array([2.0, 2.2]),
                                 "z_far": np.array([2.2, 2.4])})[0]
-    a, b, c = (maps.add_shells(pars.copy(), nside_maps=16, missing_shells=shells, seed=s) for s in (5, 5, 6))
+    a, b, c = (maps.add_shells(pars, nside_maps=16, missing_shells=shells, seed=s) for s in (5, 5, 6))
     assert np.array_equal(a, b) and not np.array_equal(a, c)
+    assert len(pars.SourceWindows) == 0 and copy.deepcopy(pars) is not None   # caller's parameters untouched
 
 
 # ---------------------------------------------------------------------------

@@ -52,7 +52,7 @@ def add_shells(camb_pars,nside_maps = 1024,missing_shells = None,seed = None):
     lmax = nside_maps*2
     limber=True
     limber_lmin=100
-    pars = camb_pars
+    pars = camb_pars.copy()     # the caller's parameters are not modified (spline source windows cannot be copied)
     
     # set up parameters for angular power spectra
     pars.WantTransfer = True
