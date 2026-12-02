@@ -973,18 +973,38 @@ def main():
                     raise
                 LOG_TAG[0] = str(sim)
                 log('FAILED\n' + traceback.format_exc())
-        return
-    ctx = multiprocessing.get_context('fork')
-    queue = ctx.Queue()
-    for sim in sims:
-        queue.put(sim)
-    for _ in range(args.workers):
-        queue.put(None)
-    procs = [ctx.Process(target=worker, args=(queue, args, samples)) for _ in range(args.workers)]
-    for p in procs:
-        p.start()
-    for p in procs:
-        p.join()
+    else:
+        ctx = multiprocessing.get_context('fork')
+        queue = ctx.Queue()
+        for sim in sims:
+            queue.put(sim)
+        for _ in range(args.workers):
+            queue.put(None)
+        procs = [ctx.Process(target=worker, args=(queue, args, samples)) for _ in range(args.workers)]
+        for p in procs:
+            p.start()
+        while procs:
+            # a worker killed by a signal (OOM killer, illegal instruction) loses its simulation and never takes
+            # its end-of-queue marker: replace it so that the queue still drains
+            time.sleep(10)
+            for p in [p for p in procs if not p.is_alive()]:
+                procs.remove(p)
+                p.join()
+                if p.exitcode != 0:
+                    LOG_TAG[0] = ''
+                    log(f'worker {p.pid} died (exit code {p.exitcode}); its simulation is incomplete; new worker')
+                    q = ctx.Process(target=worker, args=(queue, args, samples))
+                    q.start()
+                    procs.append(q)
+    # simulations without the done marker of the requested stage(s): failed, or lost with a killed worker
+    last = 'mocks' if args.stage == 'all' else args.stage
+    outs = [(args.out or sim) for sim in sims]
+    incomplete = [str(o) for o in outs if not (Path(o)/f'{last}_done.json').exists()]
+    LOG_TAG[0] = ''
+    if incomplete:
+        log(f'INCOMPLETE {len(incomplete)} of {len(sims)} simulations (stage {last}): ' + ' '.join(incomplete))
+        sys.exit(3)
+    log(f'all {len(sims)} simulations done (stage {last})')
 
 
 if __name__ == '__main__':

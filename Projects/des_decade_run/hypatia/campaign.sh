@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Submit a manifest as chunks of CHUNK simulations; each chunk is a chain of three single-node jobs
-# prep -> baryons -> mocks (afterok), run_node.sh choosing workers/processes from the partition it lands on.
+# prep -> baryons -> mocks (afterany), run_node.sh choosing workers/processes from the partition it lands on.
 # Each job may run on any partition of PARTS (comma list, Slurm takes the first free one).
 #
 # usage: campaign.sh MANIFEST CHUNK        (manifests from make_manifest.py; job logs in hypatia/logs)
@@ -32,6 +32,6 @@ for c in "$dir/${name}"_[0-9][0-9][0-9].txt; do
              -J "${cls}_${stage:0:1}_$(basename "$c" .txt)" --export=ALL,STAGE=$stage run_node.sh "$suite" "$c")
         if [[ -n "${DRY:-}" ]]; then echo "${cmd[*]}"; jid=DRY; else jid=$("${cmd[@]}"); fi
         echo "$(basename "$c") $stage $jid"
-        dep=(--dependency=afterok:$jid)
+        dep=(--dependency=afterany:$jid)   # afterany: a failed simulation must not block the others (each stage skips done ones and refuses missing inputs)
     done
 done
