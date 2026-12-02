@@ -6,7 +6,7 @@
 # usage: campaign.sh MANIFEST CHUNK        (manifests from make_manifest.py; job logs in hypatia/logs)
 #   env: PARTS (default CORES64,CORES40,RCIF), PARTS_prep / PARTS_baryons / PARTS_mocks (per stage),
 #        STAGES (default "prep baryons mocks"), SAVE_EXTRA (validation subsets), DRY=1 (print, submit nothing),
-#        TIME (default 2-00:00:00), plus the run_node.sh variables (exported to the jobs)
+#        TIME (default 2-00:00:00), CHUNKS="FIRST LAST" (chunk numbers to submit, default all), plus the run_node.sh variables (exported to the jobs)
 # CHUNK: the mocks stage of an LCDM simulation (halo + NLA) takes ~1.9 node-h on CORES40, so 16 simulations fit the
 # 2-day limit with margin; a job cut by the limit is resumed by resubmitting its chunk (finished stages and mocks
 # are skipped).  Models are chosen per simulation (--models auto: halo + NLA for LCDM, halo only otherwise).
@@ -21,7 +21,10 @@ export LFM=${LFM:-$(cd "$here/../../.." && pwd)}  # the checkout holding this sc
 cd "$here"
 dir=$(dirname "$manifest")/chunks; mkdir -p "$dir" logs
 split -d -a 3 -l "$chunk" --additional-suffix=.txt "$manifest" "$dir/${name}_"
+read -r first last <<< "${CHUNKS:-0 999}"
 for c in "$dir/${name}"_[0-9][0-9][0-9].txt; do
+    n=$(basename "$c" .txt); n=$((10#${n##*_}))
+    (( n >= first && n <= last )) || continue
     dep=()
     for stage in ${STAGES:-prep baryons mocks}; do
         pv=PARTS_$stage; parts=${!pv:-${PARTS:-CORES64,CORES40,RCIF}}

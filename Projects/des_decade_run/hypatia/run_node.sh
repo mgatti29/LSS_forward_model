@@ -7,12 +7,13 @@
 #
 # usage: STAGE=prep|baryons|mocks sbatch -p PART --exclusive -c CORES --mem=0 run_node.sh SUITE MANIFEST
 #   env: WORKERS, NPROC (processes per simulation), MOCK_PROCS, MODELS (default auto: halo + NLA for LCDM, halo only otherwise), SAVE_EXTRA
-#        ("noiseless noise" for validation subsets), FLOAT32 (default "outputs"), STALL_S, LFM, TAR_ROOT
+#        ("noiseless noise" for validation subsets), FLOAT32 (default "outputs fields numerators"), STALL_S, LFM, TAR_ROOT
 # Workers per stage and partition (node memory bounds them; no memory cgroup on Hypatia, so an over-subscribed
-# node loses a forked worker to the OOM killer and the simulation stalls -> watchdog below):
-#   CORES40 (40 c, 315 GB) and RCIF (40 c, 376 GB), measured 2026-12-01/02:
-#     prep 3, baryons 2 (node peak 298 GB; 3 ran out of memory), mocks 2 x MOCK_PROCS 4 (peak 256 GB)
-#   CORES64 (64 c, 503 GB): prep 4, baryons 3, mocks 3 x MOCK_PROCS 4 (provisional until the CORES64 benchmark)
+# node loses a forked worker to the OOM killer and the simulation stalls -> watchdog below).  Measured 2026-12-01/02
+# (halo + NLA, float32 fields and numerators, which save ~29 GB per simulation with differences < 1e-6 sigma):
+#   CORES40 (40 c, 315 GB) and RCIF (40 c, 376 GB): prep 3, baryons 2 (peak 298 GB), mocks 3 x MOCK_PROCS 4 (246 GB)
+#   CORES64 (64 c, 503 GB): prep 4, baryons 3 (peak 388 GB), mocks 3 (335 GB in float64; 4-5 under test)
+#   SMP (60-80 c, 1.5 TB): prep 5, baryons 5, mocks 10 x MOCK_PROCS 2 (under test)
 #SBATCH -J dd_node
 #SBATCH -N 1
 #SBATCH -n 1
@@ -26,15 +27,16 @@ STAGE=${STAGE:?STAGE=prep|baryons|mocks}
 PART=${SLURM_JOB_PARTITION:-CORES40}
 case "$PART:$STAGE" in
     CORES64:prep) w=4 ;;  CORES64:baryons) w=3 ;;  CORES64:mocks) w=3 ;;
-    *:prep)       w=3 ;;  *:baryons)       w=2 ;;  *:mocks)       w=2 ;;
+    SMP:prep)     w=5 ;;  SMP:baryons)     w=5 ;;  SMP:mocks)     w=10 ;;
+    *:prep)       w=3 ;;  *:baryons)       w=2 ;;  *:mocks)       w=3 ;;
 esac
 case "$STAGE" in prep|baryons|mocks) ;; *) echo "unknown STAGE $STAGE"; exit 1 ;; esac
 WORKERS=${WORKERS:-$w}
 CPUS=${SLURM_CPUS_PER_TASK:-$(nproc)}
 NPROC=${NPROC:-$(( CPUS / WORKERS ))}
-MOCK_PROCS=${MOCK_PROCS:-4}
+MOCK_PROCS=${MOCK_PROCS:-$([[ $PART == SMP ]] && echo 2 || echo 4)}
 MODELS=${MODELS:-auto}              # auto: halo + NLA for LCDM simulations, halo only for wCDM / w0waCDM
-FLOAT32=${FLOAT32:-outputs}
+FLOAT32=${FLOAT32:-outputs fields numerators}
 STALL_S=${STALL_S:-7200}            # no log output for this long: a forked worker was killed, end the job
 TAR_ROOT=${TAR_ROOT:-/share/gowerst/ucapwhi/GowerStreetExtendedSims/runs${suite}}
 source "${LFM:-/share/lustre/mgatti/LSS_forward_model}/Projects/des_decade_run/hypatia/env.sh"   # not dirname $0: sbatch runs a spool copy
