@@ -433,8 +433,12 @@ def halo_target(sample, nuisance, geometry, ia, rot):
     z, nz_shifted, _, ngal = geometry
     fixed = IA_CFG['halo']['fixed']
     pop = dict(f_c=ia['f_c'], f_sat=ia['f_sat'], sigma_logM=fixed['sigma_logM'], alpha=fixed['alpha'])
+    # 6.9% of the DES Y6 n(z) realisations have small negative high-z tails (|neg| <= 0.5% of the bin's positive
+    # mass, z > 1); halo counts cannot be negative, so the halo-IA population uses the clipped n(z) (the lensing
+    # n(z) keeps the realisation as is)
     return dict(total_number_counts=sample.bin_counts.sum()/sample.fsky, nz_redshift=z,
-                nz=np.sum(sample.bin_counts[:, None]*nz_shifted, axis=0), model_parameters={'population': pop, 'ia': {}},
+                nz=np.sum(sample.bin_counts[:, None]*np.clip(nz_shifted, 0, None), axis=0),
+                model_parameters={'population': pop, 'ia': {}},
                 ia_parameters=ia_block(ia), ngal_glass=ngal, seed=nuisance['population_seed'],
                 bin_counts=sample.bin_counts, bin_seed=nuisance['bin_seed'], footprint=sample.footprint(rot))
 
