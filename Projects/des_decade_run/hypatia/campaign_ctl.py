@@ -91,6 +91,32 @@ def main():
     now = time.time()
 
     q = queue()
+
+    # ---- gate for later classes: AUTO_ENABLE joins ENABLED once validate_nonlcdm.py has written
+    # manifests/<AUTO_ENABLE_AFTER>/PASSED; the check is submitted when every validation simulation has its mocks
+    gate_notes, gate_attention = [], []
+    gate = c.get('AUTO_ENABLE_AFTER', '')
+    if gate and c.get('AUTO_ENABLE', ''):
+        gd = os.path.join(MAN, gate)
+        if os.path.exists(os.path.join(gd, 'PASSED')):
+            add = c['AUTO_ENABLE'].split()
+            if not state.get('auto_enabled'):
+                gate_notes.append('validation %s PASSED: enabling %s' % (gate, ' '.join(add)))
+                state['auto_enabled'] = time.strftime('%F %T')
+            enabled = [k for k in classes if k in enabled or k in add]
+        elif os.path.exists(os.path.join(gd, 'FAILED')):
+            gate_attention.append('validation %s FAILED (%s): %s not enabled'
+                                  % (gate, os.path.join(gd, 'FAILED'), c['AUTO_ENABLE']))
+        else:
+            vsims = [l.strip() for f in sorted(os.listdir(gd)) if f.endswith('.txt')
+                     for l in open(os.path.join(gd, f)) if l.strip()]
+            if (vsims and all(os.path.exists(os.path.join(s, 'mocks_done.json')) for s in vsims)
+                    and not any(x[1] == 'ctl_validate' for x in q)):
+                jid = 'DRY'
+                if a.submit:
+                    jid = subprocess.check_output(['sbatch', '--parsable', '--export=ALL,HERE=' + HERE, 'validate_nonlcdm.sh'],
+                                                  cwd=HERE, universal_newlines=True).strip()
+                gate_notes.append('ctl_validate: checking %d validation simulations of %s (%s)' % (len(vsims), gate, jid))
     claimed = {s: set() for s in STAGES}
     active = {}
     for jid, name, st, reason, part in q:
@@ -278,13 +304,15 @@ def main():
             seen_jobs.pop(n, None)
         for n, js in active.items():
             seen_jobs.setdefault(n, list(js))
-        state = {'final': sorted(final), 'attempts': attempts, 'jobs': seen_jobs, 'counter': counter,
+        state = {'auto_enabled': state.get('auto_enabled'), 'final': sorted(final), 'attempts': attempts, 'jobs': seen_jobs, 'counter': counter,
                  'updated': time.strftime('%F %T'), 'counts': counts, 'catalogs': catalogs}
         json.dump(state, open(state_f + '.tmp', 'w')); os.replace(state_f + '.tmp', state_f)
     report = ['%s  %s  enabled %s; halo lightcones %d of %d; Lustre free %.0f TB'
               % (time.strftime('%F %T'), 'SUBMIT' if a.submit else 'DRY RUN', ' '.join(enabled), catalogs,
                  I('CAP_SIMS', 400), tb),
               '  ' + '  '.join('%s %d' % kv for kv in counts.items())]
+    plan = gate_notes + plan
+    attention = gate_attention + attention
     report += ['  ' + l for l in plan] or ['  nothing to submit']
     report += ['  ATTENTION ' + l for l in attention]
     if not a.quiet or plan or attention:
