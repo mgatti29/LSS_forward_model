@@ -169,6 +169,8 @@ def main():
                    '--export=ALL,STAGE=%s,CLASS=%s,CTL=1' % (st, cls)]
             if c.get('EXCLUDE'):
                 cmd += ['--exclude=' + c['EXCLUDE']]
+            if st == 'prep' and c.get('MAX_PREP_RUNNING'):
+                cmd += ['--hold']                   # released below, MAX_PREP_RUNNING at a time
             cmd += dep + ['run_node.sh', suite, mf]
             if a.submit:
                 jid = subprocess.check_output(cmd, cwd=HERE).decode().strip().split(';')[0]
@@ -177,6 +179,19 @@ def main():
             dep = ['--dependency=afterany:' + jid]
             out.append('%s %s %s %s%s' % (time.strftime('%F %T'), cls, name, st, (' retry' if retry else '') + ' ' + jid))
 
+    # ---- prep concurrency: the FoF extraction is limited by the filesystem (aggregate ~14 simulations per hour
+    # whether 3 or 8 prep jobs run), so more prep jobs only hold nodes.  Release held prep jobs in class order.
+    if c.get('MAX_PREP_RUNNING'):
+        q = queue()
+        prep = [(j, x) for j, v in q.items() for x in v if '_p_runs' in j]
+        live = [1 for j, x in prep if x[1] in ('RUNNING', 'CONFIGURING')
+                or (x[1] == 'PENDING' and x[2] not in ('JobHeldUser', 'Dependency'))]
+        held = sorted((classes.index(j.split('_p_')[0]) if j.split('_p_')[0] in classes else -1, int(x[0]), j)
+                      for j, x in prep if x[1] == 'PENDING' and x[2] == 'JobHeldUser')
+        for _, jid, j in held[:max(0, int(c['MAX_PREP_RUNNING']) - len(live))]:
+            if a.submit:
+                subprocess.call(['scontrol', 'release', str(jid)])
+            out.append('%s release %s %s' % (time.strftime('%F %T'), j, jid))
     if a.submit:
         state = {'final': sorted(done_cache), 'retries': retries, 'updated': time.strftime('%F %T')}
         json.dump(state, open(state_f + '.tmp', 'w')); os.replace(state_f + '.tmp', state_f)

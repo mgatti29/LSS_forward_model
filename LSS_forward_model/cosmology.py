@@ -1,5 +1,7 @@
 # cosmology.py
 import glob
+import math
+import os
 import numpy as np
 import camb
 from camb import model
@@ -172,6 +174,43 @@ def recover_shell_info(path_z_file, max_z=49.0):
     return res
 
 
+def _control_values(path):
+    """control.par as {key: raw value string} (comments stripped)."""
+    out = {}
+    with open(os.path.join(path, 'control.par')) as f:
+        for line in f:
+            line = line.split('#', 1)[0]
+            if '=' in line:
+                k, v = line.split('=', 1)
+                out[k.strip()] = v.strip()
+    return out
+
+
+def _declared_class_file(path):
+    """Path of the CLASS file control.par declares (achClassFilename), or None for a transfer-function run."""
+    name = _control_values(path).get('achClassFilename')
+    if name is None:
+        return None
+    f = os.path.normpath(os.path.join(path, name.strip('\'"')))
+    if not os.path.exists(f):
+        raise FileNotFoundError(f"control.par declares the CLASS file {f}, which is missing")
+    return f
+
+
+def _check_against_control(path, Omega_m, h, w0, wa):
+    """Transfer-function runs: the parameters read from nbodykit_cosmology.txt must match control.par."""
+    c = _control_values(path)
+    def val(k, default=None):
+        if k not in c:
+            return default
+        return float(eval(c[k], {'__builtins__': {}, 'math': math}))   # e.g. w0 = 2.0*math.cos(2.0943951023931957)
+    checks = [('h', h, val('h'), 1e-5), ('w0', w0, val('w0', -1.0), 1e-5), ('wa', wa, val('wa', 0.0), 1e-5),
+              ('Omega_m', Omega_m, val('dOmega0'), 2e-3)]   # dOmega0 = 1 - dOmegaDE (radiation)
+    bad = [f"{k} {a:.6g} vs control.par {b:.6g}" for k, a, b, tol in checks if b is not None and abs(a - b) > tol]
+    if bad:
+        raise ValueError(f"{path}: nbodykit_cosmology.txt disagrees with control.par: " + '; '.join(bad))
+
+
 def read_sims_params(path):
     """
     Extract cosmological parameters from a CLASS run directory and
@@ -202,11 +241,13 @@ def read_sims_params(path):
     colossus_params : dict
         Minimal params dict handy for Colossus (if you use it elsewhere).
     """
-    # ---- read CLASS background
-    
-
-    try:
-        h5_path = glob.glob(f"{path}/class_processed*")[0]
+    # ---- the cosmology PKDGRAV used: control.par names a CLASS file (achClassFilename) or a transfer function
+    # (achTfFile, with the cosmology in control.par and nbodykit_cosmology.txt).  The source is fixed by control.par,
+    # never guessed: a CLASS run is read from its declared file only, and a transfer-function run is checked
+    # against control.par (some directories carry a nbodykit_cosmology.txt that does not match the CLASS file used).
+    class_file = _declared_class_file(path)
+    if class_file is not None:
+        h5_path = class_file
         with h5.File(h5_path, "r") as f:
             bg = f['background']
             Omega_b   = (bg['rho_b'][()]   / bg['rho_crit'][()])[-1]
@@ -249,8 +290,7 @@ def read_sims_params(path):
         max_z    = float(values['dRedFrom'])
         nSideHealpix = int(values['nSideHealpix'])
 
-    except:
-        # load this:
+    else:
         params = {}
         path_ = f"{path}/nbodykit_cosmology.txt"
             
@@ -315,8 +355,18 @@ def read_sims_params(path):
 
 
 
+    if class_file is None:
+        _check_against_control(path, Omega_m, h_dimless, w0, wa)
+
     # ---- compute sigma8 from CAMB
     sigma_8 = As_to_sigma8_CAMB(Omega_m, Omega_b, h_dimless, n_s, w0, wa, m_nu, As)
+    if class_file is None and 'dSigma8' in _control_values(path):
+        # Transfer-function runs: PKDGRAV normalised the transfer function to dSigma8 (control.par), while the A_s of
+        # nbodykit_cosmology.txt gives a CAMB sigma8 higher by 0.2% on average (up to 1.8% for w0waCDM; checked over
+        # every runsW/X/3A simulation, 2026-12-03).  Use the simulation's sigma8 and rescale A_s so that CAMB agrees.
+        s8_sim = float(eval(_control_values(path)['dSigma8'], {'__builtins__': {}, 'math': math}))
+        As *= (s8_sim / sigma_8) ** 2
+        sigma_8 = s8_sim
 
     sims_parameters = {
         'Omega_b': Omega_b,

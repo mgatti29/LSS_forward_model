@@ -589,7 +589,14 @@ def _concentration_200c_grid(H0, Om0, Ob0, sigma8, ns):
 
 
 def concentration_200c(mass, redshift, cosmology, *, sigma8, ns):
-    """Median Diemer19 c200c for input mass in physical Msun."""
+    """Median Diemer19 c200c for input mass in physical Msun.
+
+    Approximation for non-LCDM runs: the colossus cosmology is flat LCDM with the run's H0, Om0, Ob0, sigma8 and ns;
+    the dark-energy equation of state (w0, wa) is not passed, so for wCDM / w0waCDM runs c200c follows the LCDM
+    growth history of the same parameters.  It only sets the radial profile from which satellite positions are drawn
+    (sample_radius), not halo masses, positions or the IA amplitude; distances and redshifts elsewhere use the full
+    w0waCDM cosmology.
+    """
     mass, redshift = np.broadcast_arrays(np.asarray(mass, float), np.asarray(redshift, float))
     valid = np.isfinite(mass) & (mass > 0) & np.isfinite(redshift) & (redshift >= 0)
     if not np.all(valid):
