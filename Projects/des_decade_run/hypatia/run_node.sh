@@ -6,7 +6,7 @@
 # (--cleanup).  Finished stages (STAGE_done.json) are skipped, so resubmitting resumes.
 #
 # usage: STAGE=prep|baryons|mocks sbatch -p PART --exclusive -c CORES --mem=0 run_node.sh SUITE MANIFEST
-#   env: CLASS (lcdm | wcdm | w0wacdm, sets the workers), WORKERS, NPROC (processes per simulation), MOCK_PROCS, MODELS (default auto: halo + NLA for LCDM, halo only otherwise), SAVE_EXTRA
+#   env: CTL (set by campaign_ctl.py: run a controller pass at the end), CLASS (lcdm | wcdm | w0wacdm, sets the workers), WORKERS, NPROC (processes per simulation), MOCK_PROCS, MODELS (default auto: halo + NLA for LCDM, halo only otherwise), SAVE_EXTRA
 #        ("noiseless noise" for validation subsets), FLOAT32 (default "outputs fields numerators"), STALL_S, LFM, TAR_ROOT
 # Workers per partition, stage and class: node_settings.sh (read at job start from $LFM).
 #SBATCH -J dd_node
@@ -62,4 +62,8 @@ wait $pid && rc=0 || rc=$?
 rm -f "$log"
 echo "wall $(( $(date +%s) - start )) s, exit $rc"
 [[ -n "${SLURM_JOB_ID:-}" ]] && sacct -j "$SLURM_JOB_ID" --format=JobID,Elapsed,MaxRSS,TotalCPU,State || true
+if [[ -n "${CTL:-}" ]]; then        # jobs submitted by campaign_ctl.py: a pass of the controller (retries, new chunks)
+    ( cd "$LFM/Projects/des_decade_run/hypatia" && timeout 1800 /usr/bin/python3 campaign_ctl.py --submit --quiet \
+        >> logs/ctl.log 2>&1 ) || echo "controller pass failed (see logs/ctl.log)"
+fi
 exit $rc
