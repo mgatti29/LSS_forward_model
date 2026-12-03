@@ -476,7 +476,17 @@ def nla_params(out, sim_id, b, r):
     return ia
 
 
+_GIT = []
+
+
 def git_hash():
+    """Commit of the package (+dirty), taken once per driver: the code that runs, even if HEAD moves later."""
+    if not _GIT:
+        _GIT.append(_git_hash())
+    return _GIT[0]
+
+
+def _git_hash():
     try:                                   # '+dirty': uncommitted changes to the Python sources
         head = subprocess.check_output(['git', '-C', str(PACKAGE), 'rev-parse', 'HEAD'], text=True).strip()
         clean = subprocess.run(['git', '-C', str(PACKAGE), 'diff', '--quiet', 'HEAD', '--', '*.py']).returncode == 0
@@ -938,6 +948,7 @@ def main():
 
     global NPROC, FLOAT32, SAVE_EXTRA
     FLOAT32, SAVE_EXTRA = set(args.float32), set(args.save_extra)
+    log('package', git_hash())          # fixed at start (forked workers inherit it)
     sims = list(args.sims)
     if args.manifest:
         sims += [Path(line.strip()) for line in args.manifest.read_text().splitlines() if line.strip()]
