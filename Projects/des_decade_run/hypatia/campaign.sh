@@ -26,7 +26,13 @@ for c in "$dir/${name}"_[0-9][0-9][0-9].txt; do
     n=$(basename "$c" .txt); n=$((10#${n##*_}))
     (( n >= first && n <= last )) || continue
     dep=()
-    for stage in ${STAGES:-prep baryons mocks}; do
+    stages=(${STAGES:-prep baryons mocks})
+    case ${stages[0]} in baryons) before=p ;; mocks) before=b ;; *) before= ;; esac
+    if [[ -n $before ]]; then   # chain after this chunk's queued or running job of the previous stage, if any
+        prev=$(squeue -h -u "$USER" -n "${cls}_${before}_$(basename "$c" .txt)" -o %i | head -1)
+        [[ -n $prev ]] && dep=(--dependency=afterany:$prev)
+    fi
+    for stage in "${stages[@]}"; do
         pv=PARTS_$stage; parts=${!pv:-${PARTS:-CORES64,CORES40,RCIF}}
         cmd=(sbatch --parsable -p "$parts" --exclusive --mem=0 -t "${TIME:-2-00:00:00}" ${dep[@]+"${dep[@]}"}
              -J "${cls}_${stage:0:1}_$(basename "$c" .txt)" --export=ALL,STAGE=$stage run_node.sh "$suite" "$c")

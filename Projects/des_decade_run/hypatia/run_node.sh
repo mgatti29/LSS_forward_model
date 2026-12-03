@@ -12,7 +12,7 @@
 # node loses a forked worker to the OOM killer and the simulation stalls -> watchdog below).  Measured 2026-12-01/02
 # (halo + NLA, float32 fields and numerators, which save ~29 GB per simulation with differences < 1e-6 sigma):
 #   CORES40 (40 c, 315 GB) and RCIF (40 c, 376 GB): prep 3, baryons 2 (peak 298 GB), mocks 3 x MOCK_PROCS 4 (246 GB)
-#   CORES64 (64 c, 503 GB): prep 4, baryons 3 (peak 388 GB), mocks 3 (335 GB in float64; 4-5 under test)
+#   CORES64 (64 c, 503 GB): prep 4, baryons 3 (peak 388 GB), mocks 5 x MOCK_PROCS 4 (360 GB; 2,657 s per simulation)
 #   SMP (1.5 TB; compute-0-12: 60 c Xeon E7-4890 v2 without AVX2, prep and mocks only; compute-0-13: 80 c Gold 6138):
 #     prep 5, baryons 5 (peak 699 GB), mocks 10 x MOCK_PROCS 2 (under test)
 #SBATCH -J dd_node
@@ -27,7 +27,7 @@ manifest="${2:?usage: run_node.sh SUITE MANIFEST}"
 STAGE=${STAGE:?STAGE=prep|baryons|mocks}
 PART=${SLURM_JOB_PARTITION:-CORES40}
 case "$PART:$STAGE" in
-    CORES64:prep) w=4 ;;  CORES64:baryons) w=3 ;;  CORES64:mocks) w=3 ;;
+    CORES64:prep) w=4 ;;  CORES64:baryons) w=3 ;;  CORES64:mocks) w=5 ;;
     SMP:prep)     w=5 ;;  SMP:baryons)     w=5 ;;  SMP:mocks)     w=10 ;;
     *:prep)       w=3 ;;  *:baryons)       w=2 ;;  *:mocks)       w=3 ;;
 esac
