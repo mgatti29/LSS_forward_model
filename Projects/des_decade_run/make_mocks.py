@@ -676,10 +676,14 @@ def process_sim(sim, args, samples, out=None, sim_id=None):
     log('simulation', sim, 'id', sim_id, 'output', out, 'stages', stages)
 
     sims_parameters, cosmo_bundle = read_sims_params(str(sim) + '/')
+    lcdm = abs(sims_parameters['w0'] + 1) < 1e-4 and abs(sims_parameters['wa']) < 1e-4
+    args = copy.copy(args)
     if args.models == ['auto']:            # NLA mocks only for LCDM simulations (w0 = -1, wa = 0)
-        args = copy.copy(args)
-        lcdm = abs(sims_parameters['w0'] + 1) < 1e-4 and abs(sims_parameters['wa']) < 1e-4
         args.models = ['halo', 'nla'] if lcdm else ['halo']
+        # production layout: 2 draws x 4 rotations x 4 samples = 32 mocks per model, i.e. 64 for LCDM (halo + NLA)
+        # and 32 for wCDM / w0waCDM (halo); checked before the IA halo lightcone is deleted
+        if sorted(args.baryons) == [0, 1] and sorted(args.rots) == [0, 1, 2, 3] and len(args.samples) == 4:
+            args.expected_mocks = 64 if lcdm else 32
         log('models', *args.models, f"(w0 {sims_parameters['w0']:.4f}, wa {sims_parameters['wa']:.4f})")
     shells_info = recover_shell_info(str(sim/'z_values.txt'), max_z=49)
     shells, _, _ = build_shells(shells_info)
@@ -889,9 +893,13 @@ def process_sim(sim, args, samples, out=None, sim_id=None):
                     except Exception as e:
                         bad.append(f'{f.name} ({type(e).__name__}: {e})')
                         f.unlink(missing_ok=True)
+    n_checked = len(args.models) * len(args.baryons) * len(args.rots) * len(args.samples)
+    expected = getattr(args, 'expected_mocks', None)
+    if expected is not None and n_checked != expected:
+        bad.append(f'{n_checked} mocks for models {args.models}, expected {expected} for this cosmology')
     if bad:
         raise RuntimeError(f'{len(bad)} mocks failed the final check (removed, rerun to redo them): ' + '; '.join(bad[:4]))
-    log(f'checked {len(args.models) * len(args.baryons) * len(args.rots) * len(args.samples)} mocks')
+    log(f'checked {n_checked} mocks' + (f' (expected {expected})' if expected is not None else ''))
     if args.cleanup and args.halo_catalog is None and halo_catalog.exists():
         halo_catalog.unlink()
     timings['total'] = time.time() - t_mocks
