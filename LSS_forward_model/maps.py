@@ -1216,8 +1216,11 @@ def baryonify_shell(runner, models, chunk=2000):
     if np.allclose(orig_map, 0):
         return [orig_map for _ in models]
     c = runner.cosmo
+    extra = {}
+    if c['w0'] != -1 or c['wa'] != 0:   # CAMB needs the PPF dark energy when w crosses -1 (w0waCDM), as in cosmology.py;
+        extra = dict(extra_parameters={'camb': {'dark_energy_model': 'ppf'}})   # LCDM unchanged
     cosmo = ccl.Cosmology(Omega_c=c['Omega_m'] - c['Omega_b'], Omega_b=c['Omega_b'], h=c['h'], sigma8=c['sigma8'],
-                          n_s=c['n_s'], w0=c['w0'], wa=c['wa'], matter_power_spectrum='linear')
+                          n_s=c['n_s'], w0=c['w0'], wa=c['wa'], matter_power_spectrum='linear', **extra)
     cosmo.compute_sigma()
     cat = runner.HaloLightConeCatalog.cat
     z_t = np.linspace(0, np.max(cat['z']) + 0.1, 1000)
