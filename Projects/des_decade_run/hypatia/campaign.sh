@@ -35,7 +35,7 @@ for c in "$dir/${name}"_[0-9][0-9][0-9].txt; do
     for stage in "${stages[@]}"; do
         pv=PARTS_$stage; parts=${!pv:-${PARTS:-CORES64,CORES40,RCIF}}
         cmd=(sbatch --parsable -p "$parts" --exclusive --mem=0 -t "${TIME:-2-00:00:00}" ${dep[@]+"${dep[@]}"}
-             -J "${cls}_${stage:0:1}_$(basename "$c" .txt)" --export=ALL,STAGE=$stage run_node.sh "$suite" "$c")
+             -J "${cls}_${stage:0:1}_$(basename "$c" .txt)" --export=ALL,STAGE=$stage,CLASS=$cls run_node.sh "$suite" "$c")
         if [[ -n "${DRY:-}" ]]; then echo "${cmd[*]}"; jid=DRY; else jid=$("${cmd[@]}"); fi
         echo "$(basename "$c") $stage $jid"
         dep=(--dependency=afterany:$jid)   # afterany: a failed simulation must not block the others (each stage skips done ones and refuses missing inputs)
