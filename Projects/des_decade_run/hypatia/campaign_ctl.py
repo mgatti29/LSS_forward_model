@@ -29,6 +29,7 @@ from collections import OrderedDict
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAN = os.path.join(HERE, 'manifests')
 BATCH_DIR = os.path.join(MAN, 'batches')
+LFM = os.path.abspath(os.path.join(HERE, '..', '..', '..'))      # the checkout holding this script (run by the jobs)
 STAGES = ('prep', 'baryons', 'mocks')
 LETTER = {'p': 'prep', 'b': 'baryons', 'm': 'mocks'}
 JOB_RE = re.compile(r'^(.+)_([pbm])_(.+)$')
@@ -189,7 +190,7 @@ def main():
         name = '%s_%s_%s%05d' % (cls, stage[0], tag, counter)
         nice = I('NICE_' + cls) + I('NICE_' + stage)
         cmd = ['sbatch', '--parsable', '-p', parts, '--exclusive', '--mem=0', '-t', tlimit, '--nice=%d' % nice,
-               '-J', name, '--export=ALL,STAGE=%s,CLASS=%s,CTL=1' % (stage, cls)]
+               '-J', name, '--export=ALL,STAGE=%s,CLASS=%s,CTL=1,LFM=%s' % (stage, cls, LFM)]
         if c.get('EXCLUDE'):
             cmd += ['--exclude=' + c['EXCLUDE']]
         if hold:
