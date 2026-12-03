@@ -873,7 +873,25 @@ def process_sim(sim, args, samples, out=None, sim_id=None):
         del fields, density
         gc.collect()
 
-    # 3. cleanup + DONE --------------------------------------------------------------------------------------
+    # 3. check every mock, then cleanup + DONE -----------------------------------------------------------------
+    # The IA halo lightcone is deleted only once every expected mock exists, loads and carries its labels; a failed
+    # check fails the simulation with the lightcone kept, so a resubmission redoes only the bad mocks (deleted here).
+    bad = []
+    for model in args.models:
+        for b in args.baryons:
+            for r in args.rots:
+                for s in args.samples:
+                    f = out/f'mock_{model}_b{b}_r{r}_{s}.npy'
+                    try:
+                        m = np.load(f, allow_pickle=True).item()
+                        if not all(k in m for k in ('sims_parameters', 'provenance')):
+                            raise KeyError('missing sims_parameters / provenance')
+                    except Exception as e:
+                        bad.append(f'{f.name} ({type(e).__name__}: {e})')
+                        f.unlink(missing_ok=True)
+    if bad:
+        raise RuntimeError(f'{len(bad)} mocks failed the final check (removed, rerun to redo them): ' + '; '.join(bad[:4]))
+    log(f'checked {len(args.models) * len(args.baryons) * len(args.rots) * len(args.samples)} mocks')
     if args.cleanup and args.halo_catalog is None and halo_catalog.exists():
         halo_catalog.unlink()
     timings['total'] = time.time() - t_mocks
