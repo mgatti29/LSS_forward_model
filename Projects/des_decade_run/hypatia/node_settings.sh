@@ -5,7 +5,7 @@
 #   prep (I/O bound): CORES40 3 (638 s per sim), RCIF 3 (788 s), CORES64 3-4 (728 s), SMP 5 (370 s)
 #   baryons: CORES40 2 peaked at 298 of 315 GB and failed for some cosmologies (MemoryError, 2026-12-03) -> 1;
 #            RCIF 2 (298 of 376 GB); CORES64 3 (388 of 503 GB); SMP compute-0-12 cannot (no AVX2: ducc0)
-#   mocks, halo + NLA (LCDM): CORES40 / RCIF 3 (246 GB; 4 saturates 40 cores), CORES64 5 (360 GB, 2657 s per sim)
+#   mocks, halo + NLA (LCDM): CORES40 / RCIF 3 (246 GB; 4 saturates 40 cores), CORES64 6 (443 of 503 GB, 2433 s per sim; 5: 360 GB, 2657 s)
 #   mocks, halo only (wCDM, w0waCDM): CORES40 / RCIF 3 (4 gives no gain: 4528 vs 4481 s per sim), CORES64 6
 #            (419 GB, 2255 s per sim)
 #   SMP mocks: 12 per node under test (compute-0-12)
@@ -15,7 +15,8 @@ workers_for() {
     case "$part:$stage" in
         CORES64:prep)    echo 4 ;;
         CORES64:baryons) echo 3 ;;
-        CORES64:mocks)   [[ $cls == lcdm ]] && echo 5 || echo 6 ;;
+        CORES64:mocks)   # 6 needs ~445 GB: 5 on the reduced-memory node (compute-0-31, 440 GB)
+                         (( $(awk '/MemTotal/ {print int($2/1048576)}' /proc/meminfo) >= 480 )) && echo 6 || echo 5 ;;
         RCIF:baryons)    echo 2 ;;
         SMP:prep)        echo 5 ;;
         SMP:baryons)     echo 5 ;;

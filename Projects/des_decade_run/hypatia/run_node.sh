@@ -25,8 +25,10 @@ LFM=${LFM:-/share/lustre/mgatti/LSS_forward_model}
 source "$LFM/Projects/des_decade_run/hypatia/node_settings.sh"
 w=$(workers_for "$PART" "$STAGE" "$CLASS")
 case "$STAGE" in prep|baryons|mocks) ;; *) echo "unknown STAGE $STAGE"; exit 1 ;; esac
-if [[ $STAGE == baryons ]] && ! grep -q -m1 avx2 /proc/cpuinfo; then   # SMP compute-0-12 (Xeon E7 v2): ducc0 (kappa_CMB)
-    echo "$(hostname) has no AVX2: ducc0 dies with an illegal instruction; run the baryons stage elsewhere"; exit 2
+# kappa_CMB (coshirex.py) imports ducc0, whose conda-forge build in lss_py is the x86-64-v4 (AVX-512) variant: on
+# SMP compute-0-12 (Xeon E7 v2, no AVX2/AVX-512) the import dies with SIGILL.  Every other node has AVX-512.
+if [[ $STAGE == baryons ]] && ! grep -q -m1 avx512f /proc/cpuinfo; then
+    echo "$(hostname) has no AVX-512: ducc0 (x86-64-v4 build) dies with an illegal instruction; run the baryons stage elsewhere"; exit 2
 fi
 WORKERS=${WORKERS:-$w}
 CPUS=${SLURM_CPUS_PER_TASK:-$(nproc)}
