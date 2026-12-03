@@ -21,8 +21,8 @@ workers_for() {
         RCIF:baryons)    echo 2 ;;
         SMP:prep)        echo 5 ;;
         SMP:baryons)     echo 5 ;;
-        SMP:mocks)       # compute-0-13 (80 cores): 18; compute-0-12 (60 cores): 12
-                         (( $(nproc --all) >= 80 )) && echo 18 || echo 12 ;;
+        SMP:mocks)       # compute-0-13 (80 cores): 18; compute-0-12 (60 cores): 16 (2,010 s/sim vs 2,179 at 12; 956 GB)
+                         (( $(nproc --all) >= 80 )) && echo 18 || echo 16 ;;
         *:prep)          echo 3 ;;
         *:baryons)       echo 1 ;;
         *:mocks)         echo 3 ;;
