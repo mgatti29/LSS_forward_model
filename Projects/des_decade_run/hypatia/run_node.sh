@@ -65,5 +65,8 @@ echo "wall $(( $(date +%s) - start )) s, exit $rc"
 if [[ -n "${CTL:-}" ]]; then        # jobs submitted by campaign_ctl.py: a pass of the controller (retries, new chunks)
     ( cd "$LFM/Projects/des_decade_run/hypatia" && timeout 1800 /usr/bin/python3 campaign_ctl.py --submit --quiet \
         >> logs/ctl.log 2>&1 ) || echo "controller pass failed (see logs/ctl.log)"
+    ( cd "$LFM/Projects/des_decade_run/hypatia"        # re-seed the heartbeat if none is queued or running
+      [[ ! -e manifests/STOP_HEARTBEAT && -z $(squeue -h -u "$USER" -n ctl_heartbeat -o %i) ]] \
+          && sbatch --parsable --export=ALL,HERE="$PWD" ctl_heartbeat.sh | sed 's/^/heartbeat re-seeded: /' ) || true
 fi
 exit $rc

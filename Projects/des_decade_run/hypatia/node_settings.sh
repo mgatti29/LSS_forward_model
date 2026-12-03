@@ -8,7 +8,8 @@
 #   mocks, halo + NLA (LCDM): CORES40 / RCIF 3 (246 GB; 4 saturates 40 cores), CORES64 6 (443 of 503 GB, 2433 s per sim; 5: 360 GB, 2657 s)
 #   mocks, halo only (wCDM, w0waCDM): CORES40 / RCIF 3 (4 gives no gain: 4528 vs 4481 s per sim), CORES64 6
 #            (419 GB, 2255 s per sim)
-#   SMP compute-0-12 mocks, halo + NLA: 12 (918 of 1511 GB, 2179 s per sim, 39 of 60 cores busy); 16 under test
+#   SMP mocks, halo + NLA: compute-0-12 12 (918 of 1511 GB, 2179 s per sim, 39 of 60 cores busy; 16 under test),
+#            compute-0-13 18 (1383 of 1511 GB, 1424 s per sim, 59 of 80 cores busy)
 # usage: workers_for PARTITION STAGE CLASS   (CLASS: lcdm | wcdm | w0wacdm; prints the number of workers)
 workers_for() {
     local part=$1 stage=$2 cls=${3:-lcdm}
@@ -20,7 +21,8 @@ workers_for() {
         RCIF:baryons)    echo 2 ;;
         SMP:prep)        echo 5 ;;
         SMP:baryons)     echo 5 ;;
-        SMP:mocks)       echo 12 ;;
+        SMP:mocks)       # compute-0-13 (80 cores): 18; compute-0-12 (60 cores): 12
+                         (( $(nproc --all) >= 80 )) && echo 18 || echo 12 ;;
         *:prep)          echo 3 ;;
         *:baryons)       echo 1 ;;
         *:mocks)         echo 3 ;;

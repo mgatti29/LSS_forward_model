@@ -71,6 +71,10 @@ def main():
     c = conf()
     I = lambda k, d=0: int(c.get(k, d))
     os.makedirs(BATCH_DIR, exist_ok=True)
+    if a.submit:   # the lock below is cluster-wide only on Lustre mounted with flock (compute nodes, not the login
+        mnt = [l.split() for l in open('/proc/mounts') if l.split()[1] == '/share/lustre']   # node's NFS re-export)
+        if not mnt or mnt[-1][2] != 'lustre' or 'flock' not in mnt[-1][3].split(','):
+            raise SystemExit('--submit only on a compute node (/share/lustre must be Lustre with flock here)')
     lock = open(os.path.join(MAN, '.ctl.lock'), 'w')
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -184,14 +188,16 @@ def main():
             ready[stage].remove(x)
         return cls, suite, [x[2] for x in group]
 
-    def submit(stage, tag, parts, cls, suite, sims, tlimit, hold=False):
+    def submit(stage, tag, parts, cls, suite, sims, tlimit, hold=False, nodes='', stage_nice=None):
         nonlocal counter
         counter += 1
         name = '%s_%s_%s%05d' % (cls, stage[0], tag, counter)
-        nice = I('NICE_' + cls) + I('NICE_' + stage)
+        nice = I('NICE_' + cls) + (I('NICE_' + stage) if stage_nice is None else stage_nice)
         cmd = ['sbatch', '--parsable', '-p', parts, '--exclusive', '--mem=0', '-t', tlimit, '--nice=%d' % nice,
                '-J', name, '--export=ALL,STAGE=%s,CLASS=%s,CTL=1,LFM=%s' % (stage, cls, LFM)]
-        if c.get('EXCLUDE'):
+        if nodes:
+            cmd += ['-w', nodes]                    # a pool pinned to a node (EXCLUDE does not apply)
+        elif c.get('EXCLUDE'):
             cmd += ['--exclude=' + c['EXCLUDE']]
         if hold:
             cmd += ['--hold']
@@ -210,13 +216,15 @@ def main():
     later_ok = lambda k: k == enabled[0] or later_jobs < I('MAX_JOBS_LATER', 4)
 
     # ---- mocks: per pool, keep MOCKS_PENDING_<pool> queued jobs
-    for pool in c.get('MOCKS_POOLS', 'CORES64 SMP').split():
-        tag = 'm_' + pool[:3]
+    for pool in c.get('MOCKS_POOLS', 'CORES64').split():
+        short = c.get('MOCKS_TAG_' + pool, pool[:3])
+        tag = '_m_' + short
         while pending(tag) + sum(1 for l in plan if tag in l) < I('MOCKS_PENDING_' + pool, 1):
             got = take('mocks', I('MOCKS_BATCH_' + pool, 6), float(c.get('PARTIAL_AFTER_H', 2)), later_ok)
             if not got:
                 break
-            submit('mocks', pool[:3], pool, got[0], got[1], got[2], c.get('MOCKS_TIME_' + pool, '1-00:00:00'))
+            submit('mocks', short, c.get('MOCKS_PARTS_' + pool, pool), got[0], got[1], got[2],
+                   c.get('MOCKS_TIME_' + pool, '1-00:00:00'), nodes=c.get('MOCKS_NODES_' + pool, ''))
             later_jobs += got[0] != enabled[0]
     while (len(ready['mocks']) > I('MOCKS_FALLBACK_BACKLOG', 10 ** 9)
            and pending('m_FB') + sum(1 for l in plan if 'm_FB' in l) < 1):
@@ -231,7 +239,9 @@ def main():
         got = take('baryons', I('BARYONS_BATCH', 4), float(c.get('PARTIAL_AFTER_H', 2)), later_ok)
         if not got:
             break
-        submit('baryons', 'B', c['BARYONS_PARTS'], got[0], got[1], got[2], c.get('BARYONS_TIME', '12:00:00'))
+        low = baryonified_backlog < I('BARYONIFIED_LOW', 0)    # mocks nodes about to run dry: compete with mocks
+        submit('baryons', 'B', c['BARYONS_PARTS'], got[0], got[1], got[2], c.get('BARYONS_TIME', '12:00:00'),
+               stage_nice=I('NICE_baryons_low') if low else None)
         baryonified_backlog += len(got[2])
         later_jobs += got[0] != enabled[0]
 
