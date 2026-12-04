@@ -170,6 +170,7 @@ def main():
                     counts[{'prep': 'prepping', 'baryons': 'baryonifying', 'mocks': 'mocking'}[nxt]] += 1
                     if nxt == 'prep':
                         catalogs += 1
+                        prepared_backlog += 1      # in-flight prep counts toward PREPARED_TARGET on every pass
                     elif nxt == 'baryons':
                         prepared_backlog += 1
                     else:
