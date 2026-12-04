@@ -16,6 +16,10 @@
 #SBATCH -o logs/%x_%j.out
 #SBATCH -e logs/%x_%j.err
 set -euo pipefail
+# These jobs take whole nodes and never set -c: a SLURM_CPUS_PER_TASK or thread count in the environment was inherited
+# from the job that submitted this one (--export=ALL from the 1-core heartbeat), and gave 1 process / 1 thread per
+# simulation (2026-12-03/04).  Cores come from the node.
+unset SLURM_CPUS_PER_TASK OMP_NUM_THREADS OPENBLAS_NUM_THREADS MKL_NUM_THREADS NUMEXPR_MAX_THREADS
 suite="${1:?usage: run_node.sh SUITE MANIFEST}"
 manifest="${2:?usage: run_node.sh SUITE MANIFEST}"
 STAGE=${STAGE:?STAGE=prep|baryons|mocks}

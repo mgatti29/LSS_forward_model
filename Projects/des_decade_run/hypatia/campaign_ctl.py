@@ -27,6 +27,10 @@ import argparse, fcntl, json, os, re, subprocess, time
 from collections import OrderedDict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+# sbatch --export=ALL passes the submitter's environment on: a pass running inside a small job (heartbeat -c 1,
+# ctl_validate -c 4) must not hand its CPU count and thread limits to the whole-node jobs it submits.
+CLEAN_ENV = {k: v for k, v in os.environ.items()
+             if not k.startswith(('SLURM_', 'SBATCH_', 'SRUN_', 'OMP_', 'OPENBLAS_', 'MKL_', 'NUMEXPR_'))}
 MAN = os.path.join(HERE, 'manifests')
 BATCH_DIR = os.path.join(MAN, 'batches')
 LFM = os.path.abspath(os.path.join(HERE, '..', '..', '..'))      # the checkout holding this script (run by the jobs)
@@ -231,7 +235,7 @@ def main():
         cmd += ['run_node.sh', re.sub(r'^runs', '', suite), mf]
         if a.submit:
             open(mf, 'w').write('\n'.join(sims) + '\n')
-            jid = subprocess.check_output(cmd, cwd=HERE).decode().strip().split(';')[0]
+            jid = subprocess.check_output(cmd, cwd=HERE, env=CLEAN_ENV).decode().strip().split(';')[0]
             seen_jobs[name] = [stage, sims]
         else:
             jid = 'DRY'
