@@ -486,6 +486,32 @@ def git_hash():
     return _GIT[0]
 
 
+def check_allocation(workers, nproc):
+    """Fail fast when a Slurm job would use a fraction of the cores it holds.
+
+    The per-worker pool size (--nproc) and OpenMP/BLAS threads (OMP_NUM_THREADS) times the configured workers must
+    cover at least 3/4 of the cores Slurm allocated on this node, and the process must be allowed to run on them.
+    Environment inherited from a small submitting job once gave whole-node jobs 1 process and 1 thread per
+    simulation (2026-12-03/04: CORES40 baryonification ~10x slower).  Outside Slurm, or with
+    LFM_ALLOW_UNDERSUBSCRIBED=1 (benchmarks), nothing is checked.
+    """
+    if not os.environ.get('SLURM_JOB_ID') or os.environ.get('LFM_ALLOW_UNDERSUBSCRIBED') == '1':
+        return
+    alloc = int(os.environ.get('SLURM_CPUS_ON_NODE') or 0) or len(os.sched_getaffinity(0))
+    usable = len(os.sched_getaffinity(0))
+    threads = int(os.environ.get('OMP_NUM_THREADS') or 0)
+    need = 0.75 * alloc
+    problems = [f'{what} = {n} < 3/4 of the {alloc} allocated cores' for what, n in (
+        (f'workers x processes ({workers} x {nproc})', workers * nproc),
+        (f'workers x OMP_NUM_THREADS ({workers} x {threads})', workers * threads),
+        ('cores this process may run on', usable)) if n < need]
+    log(f'allocation check: {alloc} cores allocated, {usable} usable, {workers} workers x {nproc} processes x '
+        f'{threads} threads: {"FAILED" if problems else "ok"}')
+    if problems:
+        raise SystemExit('under-subscribed job (inherited SLURM_CPUS_PER_TASK / OMP_NUM_THREADS?): '
+                         + '; '.join(problems))
+
+
 def _git_hash():
     try:                                   # '+dirty': uncommitted changes to the Python sources
         head = subprocess.check_output(['git', '-C', str(PACKAGE), 'rev-parse', 'HEAD'], text=True).strip()
@@ -982,9 +1008,11 @@ def main():
         ap.error('no simulation given')
     if len(sims) > 1 and (args.out or args.sim_id or args.fof_tar or args.lightcone_tar or args.halo_catalog):
         ap.error('--out, --sim-id, --fof-tar, --lightcone-tar, --halo-catalog need a single SIM (use --tar-root)')
+    requested_workers = max(1, args.workers)
     args.workers = max(1, min(args.workers, len(sims)))
     NPROC = args.nproc or max(1, NPROC//args.workers)
     log(f'{len(sims)} simulations, stage {args.stage}, {args.workers} workers x {NPROC} processes')
+    check_allocation(requested_workers, NPROC)
 
     if args.workers > 1:
         # libgomp is not fork-safe: a child forked after the parent ran an OpenMP region with >1 threads deadlocks
