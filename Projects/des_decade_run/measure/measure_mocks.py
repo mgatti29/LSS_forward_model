@@ -46,10 +46,13 @@ REFERENCE = 'reference'     # calibration pass for the fixed PDF normalisation a
 Q_STEP = 1e-3               # reference extrema heights are stored as int16 in units of Q_STEP x map rms
 
 
-def product_path(path):
-    """Configuration products (extrema edges, PDF normalisation): relative paths are relative to this directory."""
-    path = Path(path)
+def resolve(path):
+    """Input path from the configuration: $VARS and ~ expanded, relative paths relative to this directory."""
+    path = Path(os.path.expanduser(os.path.expandvars(str(path))))
     return path if path.is_absolute() else HERE/path
+
+
+product_path = resolve      # configuration products (extrema edges, PDF normalisation)
 
 
 def stat_products(cfg, set_name, stat):
@@ -74,9 +77,21 @@ def log(*a):
     print(time.strftime('%H:%M:%S'), *a, flush=True)
 
 
+FILE_SHA = {}
+
+
 def file_sha(path):
-    """Content hash of a configuration product (a changed file at the same path changes the measurement hash)."""
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()[:16]
+    """Content hash of a configuration product or mask (a changed file at the same path changes the measurement
+    hash; the same file elsewhere does not).  Cached per process."""
+    path = Path(path)
+    key = (str(path), path.stat().st_mtime_ns, path.stat().st_size)
+    if key not in FILE_SHA:
+        h = hashlib.sha256()
+        with open(path, 'rb') as f:
+            for chunk in iter(lambda: f.read(1 << 24), b''):
+                h.update(chunk)
+        FILE_SHA[key] = h.hexdigest()[:16]
+    return FILE_SHA[key]
 
 
 def sha(text):
@@ -216,7 +231,8 @@ class Fields:
             kappa = kappa[src] if src is not None else kappa
             mask = np.ones(self.npix, bool)
             if o[0].get('mask'):
-                mk = hp.read_map(o[0]['mask']) if o[0]['mask'].endswith('.fits') else np.load(o[0]['mask'])
+                mp = resolve(o[0]['mask'])
+                mk = hp.read_map(str(mp)) if mp.suffix == '.fits' else np.load(mp)
                 mask = hp.ud_grade(mk.astype(float), m['nside']) > 0.5
                 kappa *= hp.ud_grade(mask.astype(float), nside_in) > 0.5
             t0 = self.clock('read', t0)
@@ -339,11 +355,32 @@ def measure_set(fields, names, stats, set_name, cfg, timings):
     return out
 
 
+
+
 def stat_config(cfg, set_name, names, stat):
-    # 'default' only selects which sets run without --sets: toggling it must not change the measurement hash
+    """Measurement definition of one (set, statistic), hashed into config_hash.  Machine independent: file locations
+    are not part of it (the same definition gives the same hash at NERSC, Hypatia, LADON): configuration products and
+    masks enter by content hash, catalogues and i3PCF pair files by file name.  'default' only selects which sets run
+    without --sets and is not part of it either."""
     products = {r: file_sha(p) for r, p in stat_products(cfg, set_name, stat).items()} if stat in ('peaks', 'pdf') else {}
-    return dict(maps=cfg['maps'], fields=names, stat=stat, settings=cfg['statistics'].get(stat, {}), products=products,
-                set={k: v for k, v in cfg['sets'][set_name].items() if k != 'default'}, observables={o: cfg['observables'][o] for n in names for o in parse_field(n)[0]})
+
+    def portable(d):
+        out = {}
+        for k, v in d.items():
+            if k == 'default' or k in ('peak_edges', 'pdf_norm'):      # 'default': selection only; products: content
+                continue
+            if k == 'mask' and v:
+                out[k] = file_sha(resolve(v))
+            elif k in ('catalogue',) and v:
+                out[k] = Path(str(v)).name
+            elif k == 'pairs' and isinstance(v, dict):
+                out[k] = {o: Path(str(x)).name for o, x in v.items()}
+            else:
+                out[k] = v
+        return out
+    return dict(maps=cfg['maps'], fields=names, stat=stat, settings=portable(cfg['statistics'].get(stat, {})),
+                products=products, set=portable(cfg['sets'][set_name]),
+                observables={o: portable(cfg['observables'][o]) for n in names for o in parse_field(n)[0]})
 
 
 # ---------------------------------------------------------------- output
@@ -470,9 +507,9 @@ def measure_i3pcf(mock, cfg, names):
     obs = obs.pop()
     o, S = cfg['observables'][obs], cfg['statistics']['i3pcf']
     if obs not in I3PCF_CACHE:
-        cat = np.load(o['catalogue'], allow_pickle=True).item()
+        cat = np.load(resolve(o['catalogue']), allow_pickle=True).item()
         fp, W = i3pcf.footprint_weights(cat, len(names))
-        I3PCF_CACHE[obs] = (fp, W, i3pcf.I3PCF(fp, len(names), pairs=S.get('pairs', {}).get(obs)))
+        I3PCF_CACHE[obs] = (fp, W, i3pcf.I3PCF(fp, len(names), pairs=str(resolve(S['pairs'][obs])) if obs in S.get('pairs', {}) else None))
     fp, W, measure = I3PCF_CACHE[obs]
     d = mock.data(obs)
     bins = [d[parse_field(n)[1]] for n in names]

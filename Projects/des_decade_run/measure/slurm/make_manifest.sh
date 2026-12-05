@@ -4,7 +4,7 @@
 set -euo pipefail
 suite="${1:?usage: make_manifest.sh SUITE [N_PER_JOB]}"
 per="${2:-40}"
-base="${MOCKS_BASE:-/share/lustre/mgatti/mocks}/runs${suite}"
+base="${MOCKS_BASE:?set MOCKS_BASE (mock root, <MOCKS_BASE>/runs<SUITE>/run*)}/runs${suite}"
 out="manifests/runs${suite}"
 mkdir -p "$out"
 : > "$out/all.txt"

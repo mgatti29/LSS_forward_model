@@ -4,7 +4,7 @@
 # configuration hash are skipped, so a resubmission continues.
 #   STAGE reference:  calibration pass (--stats reference) of the near-fiducial simulations -> build_reference.py
 #   STAGE production: the configured data vectors (DESY6, BFD, SGC, NGC; frozen products in config/reference/v1)
-# usage: sbatch -p CORES64 -N 1 --exclusive --mem=0 -t 1-00:00:00 submit_measure.sh STAGE MANIFEST [K] [T]
+# usage: MEASURE_ENV=site/env.sh sbatch -N 1 --exclusive -t 1-00:00:00 [-p PARTITION] submit_measure.sh STAGE MANIFEST [K] [T]
 #   outputs: $STATS_BASE/<STAGE>/<suite>/<run>/{stats|reference}_<model>_b<b>_r<r>.npz
 #SBATCH -J dd_measure
 #SBATCH -o logs/%x_%j.out
@@ -12,7 +12,7 @@ set -euo pipefail
 stage="${1:?usage: submit_measure.sh reference|production MANIFEST [K] [T]}"
 manifest="${2:?usage: submit_measure.sh reference|production MANIFEST [K] [T]}"
 K="${3:-64}"; T="${4:-1}"
-source "$(dirname "$(readlink -f "$0")")/env.sh"
+source "${MEASURE_ENV:?set MEASURE_ENV=/path/to/site/env.sh (see env_template.sh)}"
 mapfile -t sims < "$manifest"
 case "$stage" in
     reference)  extra=(--stats reference) ;;

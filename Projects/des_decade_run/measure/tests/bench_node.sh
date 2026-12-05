@@ -7,7 +7,7 @@ set -u
 JOBID=$1; SIM=$2; ROOT=$3; CONFIGS=$4
 # PYTHON (default: NERSC pyccl_env), CPUS_PER_WORKER_FACTOR (srun -c = factor x T; 2 on SMT nodes as Perlmutter),
 # STATS (space-separated statistics; default: the configured CPU statistics)
-PY=${PYTHON:-/global/cfs/cdirs/m5099/env/pyccl_env/bin/python}
+PY=${PYTHON:-python}
 DRV=$(dirname "$(readlink -f "$0")")/../measure_mocks.py
 F=${CPUS_PER_WORKER_FACTOR:-2}
 STATARG=${STATS:+--stats $STATS}

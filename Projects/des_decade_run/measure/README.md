@@ -1,6 +1,6 @@
 # Summary-statistics measurement of the DES Y6 / DECADE mocks
 
-One driver (`measure_mocks.py`) reads the Hypatia mocks (`mock_{model}_b{b}_r{r}_{DESY6,NGC,SGC,BFD}.npy`,
+One driver (`measure_mocks.py`) reads the mocks (`mock_{model}_b{b}_r{r}_{DESY6,NGC,SGC,BFD}.npy`,
 `kappa_cmb_2048_b{b}.npy`), prepares the convergence maps once per field and computes the selected statistics. The
 estimators are survey independent and live in the package:
 
@@ -9,8 +9,11 @@ estimators are survey independent and live in the package:
 | `LSS_forward_model/summary_statistics.py` | frames (exact rotation permutations), KS E mode, harmonic smoothing, moments, peaks/minima, fast Minkowski functionals (all three are the production estimators, regression-tested bit for bit), PDF and cumulants (new), the production bin-edge algorithm for extrema |
 | `LSS_forward_model/i3pcf.py` | optional GPU integrated shear 3PCF (pixpoint), the production estimator and shear preprocessing of `Projects/RR2/run_i3pcf.py` |
 
-CPU statistics import only numpy, scipy and healpy (any of our environments, e.g. `/global/cfs/cdirs/m5099/env/pyccl_env`).
-No GPU library is needed unless `--stats i3pcf` is requested.
+Requirements: python >= 3.9 (tested 3.11), numpy, scipy, healpy >= 1.16 (tested 1.18) and the package on `PYTHONPATH`
+(or `pip install -e`). The package imports its submodules lazily, so the CPU statistics never load CCL, CAMB, GLASS,
+BaryonForge or a GPU library; only `--stats i3pcf` needs the GPU stack (pixpoint, cupy). The generic functions contain
+no site paths; paths in `config/measure.json` are relative to this directory or expand `$VARS`/`~` (the production
+products are in `config/reference/v1`; only the opt-in i3PCF/ACT entries point to NERSC files).
 
 ## Pipeline (per task = simulation, IA model, baryon draw, rotation)
 
@@ -119,8 +122,20 @@ Building them (Hypatia, where the mocks are):
    outside the edges and of PDF pixels outside [-4, 4] per sample, combination, scale (mean, 95th percentile, max,
    worst mock with cosmology). Freeze (commit the products) only after reviewing it.
 
-Hypatia scripts: `../hypatia/measure/` (`env.sh`, `make_manifest.sh SUITE`, `bench.sh`, `submit_measure.sh
-reference|production MANIFEST [K] [T]`).
+## Running on a cluster (`slurm/`)
+
+Site independent; everything site specific is in one environment file passed as `MEASURE_ENV`:
+
+1. `cp slurm/env_template.sh <site>/env.sh` and set `LFM` (clone of GitHub main), `MOCKS_BASE`, `STATS_BASE`,
+   `LFM_SCRATCH` (fast scratch, ~1.5 GB per worker, not RAM-backed tmpfs), the python activation and
+   `CPUS_PER_WORKER_FACTOR` (2 on SMT nodes where `srun -c` counts hardware threads, else 1). Hypatia example:
+   `../hypatia/measure/env.sh`.
+2. `MOCKS_BASE=... bash slurm/make_manifest.sh SUITE [N_PER_JOB]` -> `manifests/runs<SUITE>/all.txt` and chunks.
+3. Benchmark one node: `MEASURE_ENV=... sbatch -N 1 --exclusive slurm/bench.sh SIM` (K workers x T threads grid,
+   `tests/bench_summary.py` prints tasks/hour and memory) and choose K, T.
+4. `MEASURE_ENV=... sbatch -N 1 --exclusive -t 1-00:00:00 [-p PART] slurm/submit_measure.sh reference|production
+   MANIFEST K T`; one job per node and manifest chunk (split the manifest for 2-3 nodes). Resumable.
+5. `collect_stats.py` assembles the data vectors (refuses mixed configuration hashes).
 
 ## Usage
 
@@ -135,9 +150,10 @@ Under Slurm every task of `srun -n N` takes the tasks `SLURM_PROCID::SLURM_NTASK
 
 ## Tests (`tests/`)
 
-In git: `bench_node.sh`, `bench_summary.py`, `compare_outputs.py` (bit-identity of two output trees). The validation
-scripts below need NERSC-only inputs (historical mocks, `Projects/RR2` production scripts) and are kept outside the
-repository (NERSC working copy `/global/u2/m/mgatti/LSS_forward_model/Projects/des_decade_run/measure/tests/`).
+All in git. `test_summary_statistics.py` runs anywhere (comparisons with the 2026-04/05 production scripts only when
+`LFM_RR2_DIR` points to them, otherwise independent checks); `compare_outputs.py` checks bit-identity of two output
+trees; `bench_node.sh`/`bench_summary.py` benchmark a node. The regression and frame scripts need inputs that exist
+only at NERSC (set `LFM_RR2_DIR`, `LFM_DESY3_DIR`, `LFM_FRAME_TEST_SIM`, `LFM_ACT_MASK`, `LFM_SCRATCH`).
 
 * `test_summary_statistics.py`: rotation permutations = production `unrotate_map`; vectorised extrema = production
   loop; restricted Minkowski = production full-sky function; cumulant closed forms, additivity, Gaussian fields;
