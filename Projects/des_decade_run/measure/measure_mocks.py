@@ -1,0 +1,529 @@
+#!/usr/bin/env python3
+"""Summary statistics of the DES Y6 (mdet, BFD) / DECADE (NGC, SGC) mocks and kappa_CMB: thin driver around
+LSS_forward_model.summary_statistics (CPU) and LSS_forward_model.i3pcf (optional, GPU).
+
+A task is one mock (simulation, IA model, baryon draw b, rotation r).  Per task and measurement set (config 'sets':
+a list of fields, e.g. the four DESY6 bins, merged footprints 'DESY6+SGC:0', or 'KCMB'):
+  1. read the sparse mocks (mock_{model}_b{b}_r{r}_{sample}.npy: per bin e1, e2, idx_; BFD also n_source);
+  2. per field: zero-filled shear maps -> KS E map (l in [lmin, lmax]) -> data frame (exact pixel permutation of the
+     rotation for simulation-frame samples; BFD maps are made in the catalogue = data frame) -> smoothed maps at all
+     scales, written to a per-task scratch directory (float32 by default) and released;
+  3. statistics load the maps of one scale at a time (float64 reductions); fields shared by several sets are prepared
+     once and deleted after the last set that needs them;
+  4. results are added to stats_{model}_b{b}_r{r}.npz (in the simulation directory or --out/<sim_id>/), entries
+     <set>/<stat>/{values, labels, config_hash}, plus meta/json and params/<observable>/<key>; written atomically after
+     every set.  A (set, stat) already present with the same config hash is skipped; a different hash is an error
+     unless --rerun.  Scratch is removed at the end of every task, also on failure.
+
+usage: measure_mocks.py SIM_DIR [SIM_DIR ...] [--config measure.json] [--models halo nla] [--baryons 0 1]
+       [--rots 0 1 2 3] [--sets DESY6 BFD ...] [--stats moments peaks ...] [--out DIR] [--scratch DIR] [--rerun]
+       [--worker I/N]   (default: SLURM_PROCID/SLURM_NTASKS; tasks are dealt round robin)
+"""
+import argparse
+import gc
+import hashlib
+import itertools
+import json
+import os
+import resource
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+from pathlib import Path
+
+import numpy as np
+import healpy as hp
+
+from LSS_forward_model import summary_statistics as ss
+
+HERE = Path(__file__).resolve().parent
+CPU_STATS = ('moments', 'peaks', 'minkowski', 'pdf', 'cumulants')
+REFERENCE = 'reference'     # calibration pass for the fixed PDF normalisation and extrema edges (build_reference.py)
+Q_STEP = 1e-3               # reference extrema heights are stored as int16 in units of Q_STEP x map rms
+
+
+def product_path(path):
+    """Configuration products (extrema edges, PDF normalisation): relative paths are relative to this directory."""
+    path = Path(path)
+    return path if path.is_absolute() else HERE/path
+
+
+def stat_products(cfg, set_name, stat):
+    """{role: path} of the configuration products a statistic of a set uses."""
+    S, scfg = cfg['statistics'], cfg['sets'][set_name]
+    if stat == 'peaks':
+        return {'peak_edges': product_path(scfg.get('peak_edges', S['peaks'].get('edges')))}
+    if stat == 'pdf' and pdf_mode(S['pdf']) == 'fiducial':
+        if 'pdf_norm' not in scfg:
+            raise KeyError(f'set {set_name}: pdf normalisation "fiducial" needs a pdf_norm product (build_reference.py)')
+        return {'pdf_norm': product_path(scfg['pdf_norm'])}
+    return {}
+
+
+def pdf_mode(s):
+    """PDF normalisation: 'fiducial' (fixed mean and rms per set, combination and scale), 'map' (each map's own;
+    legacy 'standardize': true) or 'none' (raw convergence)."""
+    return s.get('normalisation', 'map' if s.get('standardize') else 'none')
+
+
+def log(*a):
+    print(time.strftime('%H:%M:%S'), *a, flush=True)
+
+
+def file_sha(path):
+    """Content hash of a configuration product (a changed file at the same path changes the measurement hash)."""
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()[:16]
+
+
+def sha(text):
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def code_version():
+    pkg = Path(ss.__file__)
+    try:
+        git = subprocess.run(['git', '-C', str(pkg.parent), 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
+    except OSError:
+        git = ''
+    files = {p.name: sha(p.read_text()) for p in (pkg, pkg.with_name('i3pcf.py'), Path(__file__)) if p.exists()}
+    return dict(git=git, files=files)
+
+
+def scratch_root(arg):
+    """First usable of --scratch, $LFM_SCRATCH, $SLURM_TMPDIR, $TMPDIR, $PSCRATCH, $SCRATCH, cwd; RAM-backed (tmpfs)
+    filesystems are skipped (on Perlmutter /tmp is tmpfs: it would cost the memory we want to save)."""
+    mounts = [l.split() for l in Path('/proc/mounts').read_text().splitlines()] if Path('/proc/mounts').exists() else []
+    for c in (arg, os.environ.get('LFM_SCRATCH'), os.environ.get('SLURM_TMPDIR'), os.environ.get('TMPDIR'),
+              os.environ.get('PSCRATCH'), os.environ.get('SCRATCH'), os.getcwd()):
+        if not c or not os.path.isdir(c) or not os.access(c, os.W_OK):
+            continue
+        real = os.path.realpath(c)
+        fs = max((m for m in mounts if real.startswith(m[1])), key=lambda m: len(m[1]), default=[0, 0, ''])[2]
+        if fs not in ('tmpfs', 'ramfs') or c == arg:
+            return c
+    raise RuntimeError('no scratch directory')
+
+
+# ---------------------------------------------------------------- inputs
+class Mock:
+    """Inputs of one task: sparse mocks per observable (loaded once), parameters."""
+
+    def __init__(self, sim, model, b, r, cfg):
+        self.sim, self.model, self.b, self.r, self.cfg = Path(sim), model, b, r, cfg
+        self.sim_id = '/'.join(self.sim.resolve().parts[-2:])
+        self._data = {}
+
+    def path(self, obs):
+        return self.sim/self.cfg['observables'][obs]['file'].format(model=self.model, b=self.b, r=self.r)
+
+    def data(self, obs):
+        if obs not in self._data:
+            p = self.path(obs)
+            if p.suffix == '.h5':                          # RR2-era maps_Gower_baryonified_*.h5 (regression tests)
+                import h5py
+                with h5py.File(p, 'r') as f:
+                    self._data[obs] = {int(k): {x: f[k][x][()] for x in f[k]} for k in f if k.isdigit()}
+            elif self.cfg['observables'][obs]['kind'] == 'shear':
+                self._data[obs] = np.load(p, allow_pickle=True).item()
+            else:
+                self._data[obs] = np.load(p, mmap_mode='r')
+        return self._data[obs]
+
+    def params(self, observables):
+        out = {}
+        for obs in observables:
+            if self.cfg['observables'][obs]['kind'] == 'shear':
+                d = self.data(obs)
+                out[obs] = dict(d.get('sims_parameters', {}), ia_noise_fraction=d.get('ia_noise_fraction'),
+                                **{f'IA_{k}': v for k, v in (d.get('IA_params') or {}).items()})
+        for name, f in (('nuisance', f'nuisance_b{self.b}_r{self.r}.npy'),
+                        ('IA', f'IA_params_{self.model}_b{self.b}_r{self.r}.npy')):
+            if (self.sim/f).exists():
+                out[name] = flat(np.load(self.sim/f, allow_pickle=True).item())
+        return out
+
+
+def flat(d, prefix=''):
+    out = {}
+    for k, v in (d or {}).items():
+        if isinstance(v, dict):
+            out.update(flat(v, f'{prefix}{k}.'))
+        else:
+            out[f'{prefix}{k}'] = v
+    return out
+
+
+# ---------------------------------------------------------------- fields
+def parse_field(name):
+    """'DESY6:2' -> (['DESY6'], 2); 'DESY6+SGC:0' -> (['DESY6', 'SGC'], 0); 'KCMB' -> (['KCMB'], None)."""
+    obs, _, b = name.partition(':')
+    return obs.split('+'), (int(b) if b else None)
+
+
+class Fields:
+    """Smoothed maps of the fields of one task on scratch: prepare once, load per scale, delete when unused."""
+
+    def __init__(self, mock, cfg, tmp, timings):
+        self.mock, self.cfg, self.m, self.tmp, self.t = mock, cfg, cfg['maps'], Path(tmp), timings
+        self.npix = hp.nside2npix(self.m['nside'])
+        self.ready, self.src = {}, {}
+
+    def frame(self, nside):
+        if (nside, self.mock.r) not in self.src:
+            self.src[nside, self.mock.r] = ss.frame_pixels(nside, self.mock.r) if self.mock.r else None
+        return self.src[nside, self.mock.r]
+
+    def clock(self, key, t0):
+        self.t[key] = self.t.get(key, 0.0) + time.time() - t0
+        return time.time()
+
+    def prepare(self, name):
+        if name in self.ready:
+            return
+        obs, b = parse_field(name)
+        o = [self.cfg['observables'][x] for x in obs]
+        m, t0 = self.m, time.time()
+        if o[0]['kind'] == 'shear':
+            if len({x['frame'] for x in o}) != 1:
+                raise ValueError(f'{name}: merged observables must share a frame')
+            e1, e2 = np.zeros(self.npix), np.zeros(self.npix)
+            mask = np.zeros(self.npix, bool)
+            for x in obs:                                  # later surveys overwrite earlier ones (production merge)
+                d = self.mock.data(x)[b]
+                bad = ~(np.isfinite(d['e1']) & np.isfinite(d['e2']))
+                if bad.any():                              # production zeroed them and dropped them from the mask
+                    raise ValueError(f'{name}: {bad.sum()} non-finite shear values in the stored pixels idx_ of {x}')
+                ss.sparse_to_map(d['idx_'], d['e1'], self.npix, e1)
+                ss.sparse_to_map(d['idx_'], d['e2'], self.npix, e2)
+                mask[d['idx_']] = True                     # valid pixels = stored idx_ (= production e2 != 0, checked)
+            src = self.frame(m['nside']) if o[0]['frame'] == 'simulation' else None
+            mask = mask[src] if src is not None else mask
+            t0 = self.clock('read', t0)
+            E, alm = ss.ks_E_map(e1, e2, m['nside'], m['lmax'], m['lmin'])
+            del e1, e2
+            t0 = self.clock('mass_map', t0)
+            E, alm = ss.to_data_frame(E, alm, src, m['lmax'])
+            del E
+            t0 = self.clock('rotate', t0)
+        else:                                              # scalar convergence map (kappa_CMB), any NSIDE
+            kappa = np.array(self.mock.data(obs[0]), dtype=np.float64)
+            nside_in = hp.npix2nside(kappa.size)
+            src = self.frame(nside_in) if o[0]['frame'] == 'simulation' else None
+            kappa = kappa[src] if src is not None else kappa
+            mask = np.ones(self.npix, bool)
+            if o[0].get('mask'):
+                mk = hp.read_map(o[0]['mask']) if o[0]['mask'].endswith('.fits') else np.load(o[0]['mask'])
+                mask = hp.ud_grade(mk.astype(float), m['nside']) > 0.5
+                kappa *= hp.ud_grade(mask.astype(float), nside_in) > 0.5
+            t0 = self.clock('read', t0)
+            alm = ss.scalar_alm(kappa, m['lmax'], m['lmin'])
+            del kappa
+            t0 = self.clock('mass_map', t0)
+        np.save(self.tmp/f'{name}.mask.npy', mask)
+        for j, sc in enumerate(m['scales']):
+            t0 = time.time()
+            smap = hp.alm2map(hp.almxfl(alm, ss.window(m['lmax'], sc, m['kernel'])), nside=m['nside'], lmax=m['lmax'],
+                              pol=False)
+            t0 = self.clock('smooth', t0)
+            np.save(self.tmp/f'{name}.{j}.npy', smap.astype(m['dtype']))
+            del smap
+            self.clock('write', t0)
+        self.ready[name] = True
+        self.t['scratch_peak_GB'] = max(self.t.get('scratch_peak_GB', 0.0),
+                                        sum(f.stat().st_size for f in self.tmp.iterdir())/1e9)
+        gc.collect()
+
+    def load(self, names, j):
+        t0 = time.time()
+        out = [np.load(self.tmp/f'{n}.{j}.npy') for n in names]
+        self.clock('read_scratch', t0)
+        return out
+
+    def mask(self, name):
+        return np.load(self.tmp/f'{name}.mask.npy')
+
+    def drop(self, name):
+        for f in self.tmp.glob(f'{name}.*'):
+            f.unlink()
+        self.ready.pop(name, None)
+
+
+# ---------------------------------------------------------------- statistics of one set
+def measure_set(fields, names, stats, set_name, cfg, timings):
+    """{stat: (values, labels)} for the fields `names` (production orders); 'reference': {key: array} (calibration
+    inputs: mask mean / variance / pixel count and int16-quantised extrema heights per combination and scale)."""
+    scfg = cfg['sets'][set_name]
+    scales = cfg['maps']['scales']
+    mask = fields.mask(names[scfg.get('mask_field', 0)])
+    pix = np.flatnonzero(mask)
+    nbr = ss.neighbour_table(cfg['maps']['nside'], pix) if {'peaks', REFERENCE} & set(stats) else None
+    geom = ss.minkowski_geometry(mask) if "minkowski" in stats else None
+    S = cfg['statistics']
+    res, totals = {s: {} for s in stats}, {}
+    combos = {s: ss.combinations(len(names), scfg.get('combos', {}).get(s, S.get(s, {}).get('combos', 'production')))
+              for s in stats if s != 'moments'}
+    edges = ss.load_product(stat_products(cfg, set_name, 'peaks')['peak_edges']) if 'peaks' in stats else None
+    norm = (ss.load_product(stat_products(cfg, set_name, 'pdf')['pdf_norm'])
+            if 'pdf' in stats and pdf_mode(S['pdf']) == 'fiducial' else None)
+    ref = {}
+    for j, sc in enumerate(scales):
+        maps = fields.load(names, j)
+        for s in stats:
+            t0 = time.time()
+            if s == 'moments':
+                mom = ss.moments(maps, S[s]['orders'])
+                for o in S[s]['orders']:
+                    for c, v in zip(itertools.combinations_with_replacement(range(len(names)), o), mom[o]):
+                        res[s][(o, c, j)] = ([v], [f'mom{o}|{"*".join(names[i] for i in c)}|{sc}'])
+            else:
+                for c in combos[s]:
+                    f = ss.combined_field(maps, c)
+                    lab = f'{"+".join(names[i] for i in c)}|{sc}'
+                    if s == 'peaks':
+                        p, t = ss.local_extrema(f, pix, nbr)
+                        totals[(c, j)] = ([p.size, t.size], [f'n_peaks|{lab}', f'n_minima|{lab}'])
+                        k = ss.combo_key(c)
+                        hp_, hm = (np.histogram(v, edges[f'{n}_{k}_{j}'])[0] for v, n in ((p, 'peaks'), (t, 'minima')))
+                        res[s][(c, j)] = (np.concatenate([hp_, hm]),
+                                          [f'peaks|{lab}|{i}' for i in range(hp_.size)] +
+                                          [f'minima|{lab}|{i}' for i in range(hm.size)])
+                    elif s == 'minkowski':
+                        nu, V0, V1, V2 = ss.minkowski_fast(f, mask, *S[s]['nu'], geometry=geom)
+                        res[s][(c, j)] = (np.concatenate([V0, V1, V2]),
+                                          [f'V{k}|{lab}|{n:.4f}' for k in range(3) for n in nu])
+                    elif s == REFERENCE:
+                        k = ss.combo_key(c)
+                        v = f[pix]
+                        mu, var = v.mean(), v.var()
+                        p, t = ss.local_extrema(f, pix, nbr)
+                        q = Q_STEP*np.sqrt(var)
+                        ref.update({f'mean_{k}_{j}': np.float64(mu), f'var_{k}_{j}': np.float64(var),
+                                    f'npix_{k}_{j}': np.int64(v.size), f'qstep_{k}_{j}': np.float64(q)})
+                        for n, h in (('peaks', p), ('minima', t)):
+                            ref[f'{n}_{k}_{j}'] = np.clip(np.rint(h/q), -32767, 32767).astype(np.int16)
+                    elif s == 'pdf':
+                        ed = np.linspace(*S[s]['edges'][:2], S[s]['edges'][2] + 1)
+                        k = ss.combo_key(c)
+                        nm = (norm[f'mean_{k}_{j}'], norm[f'rms_{k}_{j}']) if norm is not None else None
+                        fr, uo, mu, sd = ss.pdf(f[pix], ed, pdf_mode(S[s]) == 'map', norm=nm)
+                        res[s][(c, j)] = (np.concatenate([fr, uo, [mu, sd]]),
+                                          [f'pdf|{lab}|{i}' for i in range(fr.size)] +
+                                          [f'pdf_under|{lab}', f'pdf_over|{lab}', f'mean|{lab}', f'std|{lab}'])
+                    elif s == 'cumulants':
+                        k = ss.cumulants(f[pix], S[s]['orders'])
+                        res[s][(c, j)] = (k, [f'k{o}|{lab}' for o in S[s]['orders']])
+            timings[f'stat_{s}'] = timings.get(f'stat_{s}', 0.0) + time.time() - t0
+        del maps
+        gc.collect()
+    out = {}
+    if REFERENCE in stats:
+        out[REFERENCE] = ref
+    for s in (x for x in stats if x != REFERENCE):   # production order: combination-major, scale-minor (peaks: all maxima first)
+        keys = sorted(res[s], key=lambda k: (k[:-1] if s == 'moments' else (combos[s].index(k[0]),), k[-1]))
+        vals = np.concatenate([np.asarray(res[s][k][0], np.float64) for k in keys])
+        labs = sum((list(res[s][k][1]) for k in keys), [])
+        if s == 'peaks':
+            n = [len(res[s][k][0])//2 for k in keys]
+            first = np.concatenate([np.arange(sum(n[:i])*2, sum(n[:i])*2 + n[i]) for i in range(len(keys))])
+            order = np.concatenate([first, first + np.repeat(n, n)])
+            vals, labs = vals[order], [labs[i] for i in order]
+        out[s] = (vals, np.array(labs))
+    if totals:                         # all extrema, also outside the frozen edges (fraction lost = 1 - in range / total)
+        keys = sorted(totals, key=lambda k: (combos['peaks'].index(k[0]), k[1]))
+        out['peaks_totals'] = (np.concatenate([np.asarray(totals[k][0], np.float64) for k in keys]),
+                               np.array(sum((totals[k][1] for k in keys), [])))
+    return out
+
+
+def stat_config(cfg, set_name, names, stat):
+    # 'default' only selects which sets run without --sets: toggling it must not change the measurement hash
+    products = {r: file_sha(p) for r, p in stat_products(cfg, set_name, stat).items()} if stat in ('peaks', 'pdf') else {}
+    return dict(maps=cfg['maps'], fields=names, stat=stat, settings=cfg['statistics'].get(stat, {}), products=products,
+                set={k: v for k, v in cfg['sets'][set_name].items() if k != 'default'}, observables={o: cfg['observables'][o] for n in names for o in parse_field(n)[0]})
+
+
+# ---------------------------------------------------------------- output
+def output_path(mock, out, kind='stats'):
+    """stats_*.npz (data vectors) or reference_*.npz (calibration inputs of build_reference.py)."""
+    d = Path(out)/mock.sim_id if out else mock.sim
+    return d/f'{kind}_{mock.model}_b{mock.b}_r{mock.r}.npz'
+
+
+def read_existing(path):
+    if not path.exists():
+        return {}
+    with np.load(path, allow_pickle=False) as z:
+        return {k: z[k] for k in z.files}
+
+
+def write_atomic(path, entries):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix='.' + path.name, suffix='.tmp.npz', dir=path.parent)
+    os.close(fd)
+    np.savez_compressed(tmp, **entries)               # labels are repetitive strings: ~20x smaller
+    umask = os.umask(0)
+    os.umask(umask)
+    os.chmod(tmp, 0o666 & ~umask)                     # mkstemp creates 0600
+    os.replace(tmp, path)
+
+
+def param_entries(params):
+    out = {}
+    for obs, d in params.items():
+        for k, v in d.items():
+            a = np.asarray(v) if v is not None else np.asarray(np.nan)
+            out[f'params/{obs}/{k}'] = a if a.dtype.kind in 'biufU' else np.asarray(json.dumps(v, default=str))
+    return out
+
+
+# ---------------------------------------------------------------- one task
+def run_task(mock, cfg, sets, stats, args, version):
+    path, rpath = output_path(mock, args.out), output_path(mock, args.out, REFERENCE)
+    entries, rentries = read_existing(path), read_existing(rpath)
+    todo = {}
+    for s in sets:
+        names = cfg['sets'][s]['fields']
+        want = [x for x in stats if x in cfg['sets'][s].get('stats', CPU_STATS + ('i3pcf',)) + (REFERENCE,)]
+        for x in want:
+            h = sha(json.dumps(stat_config(cfg, s, names, x), sort_keys=True))
+            old = (rentries if x == REFERENCE else entries).get(f'{s}/{x}/config_hash')
+            if old is not None and str(old) == h and not args.rerun:
+                continue
+            if old is not None and str(old) != h and not args.rerun:
+                raise RuntimeError(f'{path}: {s}/{x} measured with another configuration (use --rerun or another --out)')
+            todo.setdefault(s, []).append((x, h))
+    if not todo:
+        log(f'{mock.sim_id} {mock.model} b{mock.b} r{mock.r}: complete')
+        return 'skipped'
+    missing = [mock.path(o) for s in todo for n in cfg['sets'][s]['fields'] for o in parse_field(n)[0]
+               if not mock.path(o).exists()]
+    if missing:
+        raise FileNotFoundError(f'missing inputs {sorted(set(map(str, missing)))}')
+    timings, t_start = {}, time.time()
+    ru0 = resource.getrusage(resource.RUSAGE_SELF)
+    tmp = Path(tempfile.mkdtemp(prefix=f'measure_{os.environ.get("SLURM_JOB_ID", "x")}_{os.getpid()}_',
+                                dir=scratch_root(args.scratch)))
+    try:
+        fields = Fields(mock, cfg, tmp, timings)
+        remaining = [n for s in todo for n in cfg['sets'][s]['fields']]
+        obs_used = sorted({o for s in todo for n in cfg['sets'][s]['fields'] for o in parse_field(n)[0]})
+        pe = param_entries(mock.params(obs_used))
+        entries.update(pe)
+        if any(x == REFERENCE for s in todo for x, _ in todo[s]):
+            rentries.update(pe)
+        for s, items in todo.items():
+            names = cfg['sets'][s]['fields']
+            for n in names:
+                fields.prepare(n)
+            cpu = [x for x, _ in items if x in CPU_STATS + (REFERENCE,)]
+            res = measure_set(fields, names, cpu, s, cfg, timings) if cpu else {}
+            if any(x == 'i3pcf' for x, _ in items):
+                t0 = time.time()
+                res['i3pcf'] = measure_i3pcf(mock, cfg, names)
+                timings['stat_i3pcf'] = timings.get('stat_i3pcf', 0.0) + time.time() - t0
+            for x, h in items:
+                if x == REFERENCE:
+                    rentries.update({f'{s}/{k}': v for k, v in res[x].items()})
+                    rentries[f'{s}/{x}/config_hash'] = np.asarray(h)
+                    continue
+                v, l = res[x]
+                entries.update({f'{s}/{x}/values': v, f'{s}/{x}/labels': l, f'{s}/{x}/config_hash': np.asarray(h)})
+                if x == 'peaks':
+                    entries.update({f'{s}/peaks/totals': res['peaks_totals'][0], f'{s}/peaks/totals_labels': res['peaks_totals'][1]})
+            for n in names:
+                remaining.remove(n)
+                if n not in remaining:
+                    fields.drop(n)
+            timings['total'] = time.time() - t_start
+            ru = resource.getrusage(resource.RUSAGE_SELF)
+            timings['maxrss_GB'] = ru.ru_maxrss/1e6
+            timings['cpu_s'] = ru.ru_utime + ru.ru_stime - ru0.ru_utime - ru0.ru_stime
+            meta = dict(sim=str(mock.sim), sim_id=mock.sim_id, model=mock.model, baryon=mock.b, rotation=mock.r,
+                        config=cfg, code=version, timings=timings, host=os.uname().nodename,
+                        omp_threads=os.environ.get('OMP_NUM_THREADS'), date=time.strftime('%Y-%m-%d %H:%M:%S'))
+            entries['meta/json'] = np.asarray(json.dumps(meta, default=str))
+            if any(x != REFERENCE for x, _ in items):
+                write_atomic(path, entries)
+            if any(x == REFERENCE for x, _ in items):
+                rentries['meta/json'] = entries['meta/json']
+                write_atomic(rpath, rentries)
+            log(f'{mock.sim_id} {mock.model} b{mock.b} r{mock.r} {s}: {[x for x, _ in items]} saved '
+                f'({time.time() - t_start:.0f} s, maxrss {timings["maxrss_GB"]:.1f} GB)')
+        return timings
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+I3PCF_CACHE = {}
+
+
+def measure_i3pcf(mock, cfg, names):
+    """i3PCF of one shear set (all fields of one observable, data-frame footprint from the catalogue)."""
+    from LSS_forward_model import i3pcf
+    obs = {o for n in names for o in parse_field(n)[0]}
+    if len(obs) != 1:
+        raise ValueError('i3pcf: one shear observable per set')
+    obs = obs.pop()
+    o, S = cfg['observables'][obs], cfg['statistics']['i3pcf']
+    if obs not in I3PCF_CACHE:
+        cat = np.load(o['catalogue'], allow_pickle=True).item()
+        fp, W = i3pcf.footprint_weights(cat, len(names))
+        I3PCF_CACHE[obs] = (fp, W, i3pcf.I3PCF(fp, len(names), pairs=S.get('pairs', {}).get(obs)))
+    fp, W, measure = I3PCF_CACHE[obs]
+    d = mock.data(obs)
+    bins = [d[parse_field(n)[1]] for n in names]
+    sim_frame = o['frame'] == 'simulation'
+    src = ss.frame_pixels(1024, mock.r) if sim_frame and mock.r else None
+    g, w = i3pcf.footprint_shear(bins, fp, W, src=src, mirror=sim_frame and ss.MIRROR[mock.r])
+    v = measure(g, w)
+    return v, np.array([f'i3pcf|{obs}|{i}' for i in range(v.size)])
+
+
+# ---------------------------------------------------------------- main
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('sims', nargs='+')
+    ap.add_argument('--config', default=str(HERE/'config/measure.json'))
+    ap.add_argument('--models', nargs='+', default=['halo', 'nla'])
+    ap.add_argument('--baryons', nargs='+', type=int, default=[0, 1])
+    ap.add_argument('--rots', nargs='+', type=int, default=[0, 1, 2, 3])
+    ap.add_argument('--sets', nargs='+')
+    ap.add_argument('--stats', nargs='+', default=list(CPU_STATS),
+                    help=f'{" ".join(CPU_STATS)}, i3pcf (GPU), {REFERENCE} (calibration pass, see build_reference.py)')
+    ap.add_argument('--out')
+    ap.add_argument('--scratch')
+    ap.add_argument('--rerun', action='store_true')
+    ap.add_argument('--worker', default=f'{os.environ.get("SLURM_PROCID", 0)}/{os.environ.get("SLURM_NTASKS", 1)}')
+    ap.add_argument('--maps-dtype', help='override config maps.dtype (validation)')
+    args = ap.parse_args()
+    cfg = json.loads(Path(args.config).read_text())
+    if args.maps_dtype:
+        cfg['maps']['dtype'] = args.maps_dtype
+    sets = args.sets or [k for k, v in cfg['sets'].items() if v.get('default', True)]   # opt-in sets need --sets
+    missing = sorted({str(p) for s in sets for x in args.stats if x in ('peaks', 'pdf')
+                      for p in stat_products(cfg, s, x).values() if not p.exists()})
+    if missing:                        # fail fast instead of in every task
+        sys.exit('missing configuration products (build them with build_reference.py from a --stats reference pass):\n  '
+                 + '\n  '.join(missing))
+    signal.signal(signal.SIGTERM, lambda *a: sys.exit(143))    # Slurm time limit: run the finally clauses
+    i, n = map(int, args.worker.split('/'))
+    tasks = [(s, m, b, r) for s in args.sims for m in args.models for b in args.baryons for r in args.rots][i::n]
+    version = code_version()
+    log(f'worker {i}/{n}: {len(tasks)} tasks, sets {sets}, stats {args.stats}, scratch {scratch_root(args.scratch)}')
+    failed = 0
+    for s, m, b, r in tasks:
+        try:
+            run_task(Mock(s, m, b, r, cfg), cfg, sets, args.stats, args, version)
+        except Exception:
+            failed += 1
+            log(f'FAILED {s} {m} b{b} r{r}\n{traceback.format_exc()}')
+    log(f'worker {i}/{n} done, {failed} failed')
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == '__main__':
+    main()

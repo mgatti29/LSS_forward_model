@@ -17,6 +17,8 @@ shared by the four samples; per sample an n(z)/m draw, a source-clustering draw 
 | `config/large_inputs.json` | catalogues and n(z)/m realisations staged outside git (file name, size, sha256, NERSC source) |
 | `data/` | SC v2 calibrations (`SC_v2_*_nside1024_sim1.json`) and mean n(z) of each sample |
 | `hypatia/` | `smoke_test.sh`, `make_manifest.sh`, `submit_mocks.sh` |
+| `measure/` | summary-statistics measurement of the mocks (moments, peaks/minima, Minkowski functionals, PDF, cumulants per sample; `LSS_forward_model.summary_statistics`), calibration of the frozen PDF normalisation and extrema edges, coverage check, joint data vectors; see `measure/README.md` |
+| `hypatia/measure/` | measurement jobs on Hypatia: `env.sh`, `make_manifest.sh`, `bench.sh`, `submit_measure.sh reference\|production` |
 
 ## Model choices (package defaults, des_decade_v0.3)
 
