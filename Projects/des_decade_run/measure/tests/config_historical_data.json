@@ -1,0 +1,15 @@
+{
+ "_doc": "Historical (2026-04) definition for the data regression of validate_data.py: moments (orders 2, 3), peaks/minima with the historical edges, fast Minkowski functionals, on DESY6, SGC and NGC separately (DESY3 = $LFM_DESY3_DIR, default NERSC /global/cfs/cdirs/m5099/DESY3). measure_data.py sets the data files and the catalogue frame.",
+ "maps": {"nside": 1024, "lmax": 2000, "lmin": 50, "kernel": "tophat", "scales": [3, 6, 12, 24, 48, 96, 192], "dtype": "float64"},
+ "observables": {"DESY6": {"kind": "shear", "file": "unused", "frame": "simulation"},
+                 "SGC": {"kind": "shear", "file": "unused", "frame": "simulation"},
+                 "NGC": {"kind": "shear", "file": "unused", "frame": "simulation"}},
+ "sets": {"DESY6": {"fields": ["DESY6:0", "DESY6:1", "DESY6:2", "DESY6:3"]},
+          "SGC": {"fields": ["SGC:0", "SGC:1", "SGC:2", "SGC:3"]},
+          "NGC": {"fields": ["NGC:0", "NGC:1", "NGC:2", "NGC:3"]}},
+ "statistics": {
+  "moments": {"orders": [2, 3]},
+  "peaks": {"edges": "${LFM_DESY3_DIR}/bin_edges.npy", "combos": "production"},
+  "minkowski": {"nu": [-3.5, 3.5, 14], "combos": "production"}
+ }
+}

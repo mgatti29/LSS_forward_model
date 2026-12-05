@@ -185,7 +185,31 @@ class Fields:
     def __init__(self, mock, cfg, tmp, timings):
         self.mock, self.cfg, self.m, self.tmp, self.t = mock, cfg, cfg['maps'], Path(tmp), timings
         self.npix = hp.nside2npix(self.m['nside'])
-        self.ready, self.src = {}, {}
+        self.ready, self.src, self.means = {}, {}, {}
+
+    def mean_weights(self, obs, b, d, frame):
+        """Pixel weights of the mean shear of one sample and bin (maps.mean_subtraction.weights[obs]): 'uniform',
+        'n_source' (stored per pixel, BFD: N, the count estimator's catalogue-level mean) or a product
+        (pixel_weights_<SAMPLE>.npz of make_data_maps.py: idx_<b>, w_<b> in the data frame, moved to the frame of
+        the stored map).  The rotations are azimuthal (+ theta mirror), so a component mean in the simulation frame
+        equals the data-frame one (the mirror only flips the sign of e2 and of its mean)."""
+        spec = self.m['mean_subtraction']['weights'].get(obs, 'uniform')
+        if spec == 'uniform':
+            return np.ones(d['idx_'].size)
+        if spec == 'n_source':
+            return np.asarray(d['n_source'], np.float64)
+        with np.load(resolve(spec)) as z:
+            W = np.zeros(self.npix)
+            W[z[f'idx_{b}']] = z[f'w_{b}']
+        src = self.frame(self.m['nside']) if frame == 'simulation' else None
+        if src is not None:                            # data[q] = sim[src[q]]
+            Ws = np.zeros(self.npix)
+            Ws[src] = W
+            W = Ws
+        w = W[d['idx_']]
+        if not np.sum(w) > 0:
+            raise ValueError(f'{obs}:{b}: zero mean-subtraction weights on the stored pixels')
+        return w
 
     def frame(self, nside):
         if (nside, self.mock.r) not in self.src:
@@ -212,8 +236,14 @@ class Fields:
                 bad = ~(np.isfinite(d['e1']) & np.isfinite(d['e2']))
                 if bad.any():                              # production zeroed them and dropped them from the mask
                     raise ValueError(f'{name}: {bad.sum()} non-finite shear values in the stored pixels idx_ of {x}')
-                ss.sparse_to_map(d['idx_'], d['e1'], self.npix, e1)
-                ss.sparse_to_map(d['idx_'], d['e2'], self.npix, e2)
+                v1, v2 = d['e1'], d['e2']
+                if m.get('mean_subtraction'):              # per-bin weighted mean shear of this sample removed
+                    w = self.mean_weights(x, b, d, o[0]['frame'])
+                    mu = (np.sum(w*v1, dtype=np.float64)/np.sum(w), np.sum(w*v2, dtype=np.float64)/np.sum(w))
+                    v1, v2 = v1 - mu[0], v2 - mu[1]
+                    self.means[f'{x}:{b}'] = np.array(mu)
+                ss.sparse_to_map(d['idx_'], v1, self.npix, e1)
+                ss.sparse_to_map(d['idx_'], v2, self.npix, e2)
                 mask[d['idx_']] = True                     # valid pixels = stored idx_ (= production e2 != 0, checked)
             src = self.frame(m['nside']) if o[0]['frame'] == 'simulation' else None
             mask = mask[src] if src is not None else mask
@@ -378,7 +408,12 @@ def stat_config(cfg, set_name, names, stat):
             else:
                 out[k] = v
         return out
-    return dict(maps=cfg['maps'], fields=names, stat=stat, settings=portable(cfg['statistics'].get(stat, {})),
+    maps = dict(cfg['maps'])
+    if maps.get('mean_subtraction'):                  # weight products by content
+        ms = dict(maps['mean_subtraction'])
+        ms['weights'] = {o: (w if w in ('uniform', 'n_source') else file_sha(resolve(w))) for o, w in ms['weights'].items()}
+        maps['mean_subtraction'] = ms
+    return dict(maps=maps, fields=names, stat=stat, settings=portable(cfg['statistics'].get(stat, {})),
                 products=products, set=portable(cfg['sets'][set_name]),
                 observables={o: portable(cfg['observables'][o]) for n in names for o in parse_field(n)[0]})
 
@@ -462,6 +497,7 @@ def run_task(mock, cfg, sets, stats, args, version):
                 t0 = time.time()
                 res['i3pcf'] = measure_i3pcf(mock, cfg, names)
                 timings['stat_i3pcf'] = timings.get('stat_i3pcf', 0.0) + time.time() - t0
+            entries.update({f'mean_shear/{k}': v for k, v in fields.means.items()})
             for x, h in items:
                 if x == REFERENCE:
                     rentries.update({f'{s}/{k}': v for k, v in res[x].items()})

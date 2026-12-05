@@ -137,6 +137,33 @@ Site independent; everything site specific is in one environment file passed as 
    MANIFEST K T`; one job per node and manifest chunk (split the manifest for 2-3 nodes). Resumable.
 5. `collect_stats.py` assembles the data vectors (refuses mixed configuration hashes).
 
+## Observed data (`make_data_maps.py`, `measure_data.py`; NERSC)
+
+1. `make_data_maps.py DATA_DIR [--compare-mock SIM]` writes `DATA_DIR/data_<SAMPLE>.npy` in the sparse mock format
+   (`{bin: {e1, e2, idx_, n_source}}` + `data_provenance`) from the catalogues the mock makers use
+   (`../config/large_inputs.json`, staged in `$DES_DECADE_INPUTS`, sha256 recorded):
+   * DESY6 (mdet), SGC, NGC: `sum w e / sum w` per NSIDE-1024 pixel on `sum w > 0` (= mock pixels at rotation 0);
+   * BFD: count estimator `g = -(1/N) Rbar_code^-1 Q` on N >= 3 with the global full-catalogue response of
+     `BFD_light_N3_meta.json` (`bfd_utils.make_bfd_map_count`, unrotated; mask = the mocks' mask file). Not the
+     historical ML estimator.
+   * Convention: catalogue shears enter as `(-e1, +e2)`, as in the historical data vectors (mocks carry
+     `-gamma(GLASS)`). Data are in the catalogue frame: no rotation, permutation or reflection.
+2. `measure_data.py DATA_DIR --out OUT [--sets ...] [--stats ...]` runs `measure_mocks.run_task` on them with the
+   production configuration, only switching the shear observables to `data_<OBS>.npy` in the catalogue frame. Same
+   products (missing ones are an error, nothing is derived from the data), labels and order as the mocks; output
+   `OUT/<name>/stats_data_b0_r0.npz` with `config_hash`, `mock_config_hash` (= the mocks' hash of that set and
+   statistic), `definition_hash` and `data/provenance`.
+   Optional (off in production until decided): `maps.mean_subtraction = {"per": "bin", "weights": {OBS: W}}`
+   removes each sample's per-bin weighted mean shear before KS, identically for data and mocks (no mock
+   regeneration). W = `pixel_weights_<SAMPLE>.npz` of make_data_maps.py (sum w per pixel, data frame; moved to the
+   simulation frame of rotated mocks), `n_source` (BFD: N, i.e. the count estimator's catalogue mean
+   -Rbar^-1 sum Q / sum N) or `uniform`. With these weights the map-level operation equals the catalogue-level
+   subtraction. The removed means are stored as `mean_shear/<OBS>:<bin>`; the weights enter the hash by content.
+   Study: `tests/mean_shear_study.py`.
+3. `tests/validate_data.py`: historical data vectors (`tests/config_historical_data.json`), sign (kappa_E x
+   foreground density, mdet x BFD), labels/hashes against a mock output. All four catalogues are unblinded
+   (user, 2026-12-05): no blinding step.
+
 ## Usage
 
 ```bash
