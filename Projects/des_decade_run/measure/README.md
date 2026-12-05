@@ -83,6 +83,12 @@ not apply, e.g. halo-IA parameters of NLA tasks).
 
 ## Measurement definition (user decisions 2026-12-05)
 
+* Mean shear (user decision 2026-12-05): before the (unweighted) KS mass mapping, every shear sample's per-bin
+  weighted mean shear is removed, identically for data and mocks (`maps.mean_subtraction`). Weights:
+  `config/weights/v1/pixel_weights_{DESY6,SGC,NGC}.npz` (sum of catalogue weights per pixel; the weighted pixel
+  mean equals the catalogue-level weighted mean) and `n_source` for BFD (N per pixel; = the count estimator's
+  catalogue mean -Rbar^-1 sum Q / sum N). Removed means are stored per task (`mean_shear/<OBS>:<bin>`). The
+  historical regression configurations (`tests/config_*.json`) have no `mean_subtraction` key: off.
 * Smoothing: historical spherical top hat, radii 3, 6, 12, 24, 48, 96, 192 arcmin (`maps.kernel: "gaussian"` = FWHM,
   optional).
 * PDF: 20 bins on [-4, 4] of the field normalised with a FIXED fiducial mean and rms per sample, tomographic
@@ -96,6 +102,12 @@ not apply, e.g. halo-IA parameters of NLA tasks).
 * Not implemented (by decision): angular power spectra, flat-sky WPH / scattering transforms.
 
 ## Configuration products (`config/reference/<version>/`, applied unchanged to simulations and data)
+
+The calibration pass uses the production map definition, i.e. the products are derived after mean subtraction:
+reference outputs carry `<SET>/reference/maps_hash` (KS band, NSIDE, smoothing, dtype, mean subtraction and its
+weights by content), `build_reference.py` requires one value and records it in `provenance.json` (`maps_hash`,
+`maps_definition`), and `measure_mocks.py` / `measure_data.py` refuse products whose `maps_hash` differs from the
+current configuration (products without it, e.g. dry-run test products, only give a warning).
 
 | file | content |
 |---|---|
@@ -153,7 +165,7 @@ Site independent; everything site specific is in one environment file passed as 
    products (missing ones are an error, nothing is derived from the data), labels and order as the mocks; output
    `OUT/<name>/stats_data_b0_r0.npz` with `config_hash`, `mock_config_hash` (= the mocks' hash of that set and
    statistic), `definition_hash` and `data/provenance`.
-   Optional (off in production until decided): `maps.mean_subtraction = {"per": "bin", "weights": {OBS: W}}`
+   Mean subtraction (production default): `maps.mean_subtraction = {"per": "bin", "weights": {OBS: W}}`
    removes each sample's per-bin weighted mean shear before KS, identically for data and mocks (no mock
    regeneration). W = `pixel_weights_<SAMPLE>.npz` of make_data_maps.py (sum w per pixel, data frame; moved to the
    simulation frame of rotated mocks), `n_source` (BFD: N, i.e. the count estimator's catalogue mean

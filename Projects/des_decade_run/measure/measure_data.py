@@ -68,10 +68,9 @@ def main():
             sys.exit(f'set {s}: only shear observables have data maps (no observed CMB lensing input)')
     if 'i3pcf' in args.stats or mm.REFERENCE in args.stats:
         sys.exit('measure_data.py: CPU statistics only (the reference pass and i3pcf are mock-only here)')
-    missing = sorted({str(p) for s in sets for x in args.stats if x in ('peaks', 'pdf')
-                      for p in mm.stat_products(cfg, s, x).values() if not p.exists()})
-    if missing:
-        sys.exit('missing configuration products (never derived from the data):\n  ' + '\n  '.join(missing))
+    bad = mm.check_products(cfg, sets, args.stats)
+    if bad:
+        sys.exit('configuration products (never derived from the data):\n  ' + '\n  '.join(bad))
 
     mock = mm.Mock(args.data_dir, MODEL, BARYON, ROT, dcfg)
     mm.run_task(mock, dcfg, sets, args.stats, args, mm.code_version())

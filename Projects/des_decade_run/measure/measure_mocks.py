@@ -200,7 +200,8 @@ class Fields:
             return np.asarray(d['n_source'], np.float64)
         with np.load(resolve(spec)) as z:
             W = np.zeros(self.npix)
-            W[z[f'idx_{b}']] = z[f'w_{b}']
+            idx = z[f'idx_{b}'] if f'idx_{b}' in z.files else np.cumsum(z[f'didx_{b}'], dtype=np.int64)
+            W[idx] = z[f'w_{b}']
         src = self.frame(self.m['nside']) if frame == 'simulation' else None
         if src is not None:                            # data[q] = sim[src[q]]
             Ws = np.zeros(self.npix)
@@ -418,6 +419,33 @@ def stat_config(cfg, set_name, names, stat):
                 observables={o: portable(cfg['observables'][o]) for n in names for o in parse_field(n)[0]})
 
 
+def maps_hash(cfg):
+    """Hash of the map definition (KS band, NSIDE, smoothing, dtype, mean subtraction with its weights by content):
+    calibration products must come from maps made the same way (build_reference.py records it)."""
+    return sha(json.dumps(stat_config(cfg, next(iter(cfg['sets'])), [], 'moments')['maps'], sort_keys=True))
+
+
+def check_products(cfg, sets, stats):
+    """Missing products, and products built from maps made differently (provenance.json maps_hash per set)."""
+    errors, mh = [], maps_hash(cfg)
+    for s in sets:
+        for x in stats:
+            if x not in ('peaks', 'pdf'):
+                continue
+            for p in stat_products(cfg, s, x).values():
+                if not p.exists():
+                    errors.append(f'missing {p}')
+                    continue
+                prov = p.parent/'provenance.json'
+                ph = json.loads(prov.read_text()).get('maps_hash', {}).get(s) if prov.exists() else None
+                if ph is None:
+                    log(f'warning: {p} has no maps_hash provenance (not a production product); map definition unchecked')
+                elif ph != mh:
+                    errors.append(f'{p}: built from maps {ph}, current maps definition {mh} (mean subtraction, '
+                                  f'weights, smoothing or band differ): rebuild the products')
+    return sorted(set(errors))
+
+
 # ---------------------------------------------------------------- output
 def output_path(mock, out, kind='stats'):
     """stats_*.npz (data vectors) or reference_*.npz (calibration inputs of build_reference.py)."""
@@ -502,6 +530,7 @@ def run_task(mock, cfg, sets, stats, args, version):
                 if x == REFERENCE:
                     rentries.update({f'{s}/{k}': v for k, v in res[x].items()})
                     rentries[f'{s}/{x}/config_hash'] = np.asarray(h)
+                    rentries[f'{s}/{x}/maps_hash'] = np.asarray(maps_hash(cfg))
                     continue
                 v, l = res[x]
                 entries.update({f'{s}/{x}/values': v, f'{s}/{x}/labels': l, f'{s}/{x}/config_hash': np.asarray(h)})
@@ -515,8 +544,11 @@ def run_task(mock, cfg, sets, stats, args, version):
             ru = resource.getrusage(resource.RUSAGE_SELF)
             timings['maxrss_GB'] = ru.ru_maxrss/1e6
             timings['cpu_s'] = ru.ru_utime + ru.ru_stime - ru0.ru_utime - ru0.ru_stime
+            ms = cfg['maps'].get('mean_subtraction') or {}
             meta = dict(sim=str(mock.sim), sim_id=mock.sim_id, model=mock.model, baryon=mock.b, rotation=mock.r,
-                        config=cfg, code=version, timings=timings, host=os.uname().nodename,
+                        config=cfg, code=version, maps_hash=maps_hash(cfg),
+                        mean_subtraction_weights={o: (w if w in ('uniform', 'n_source') else file_sha(resolve(w)))
+                                                  for o, w in ms.get('weights', {}).items()}, timings=timings, host=os.uname().nodename,
                         omp_threads=os.environ.get('OMP_NUM_THREADS'), date=time.strftime('%Y-%m-%d %H:%M:%S'))
             entries['meta/json'] = np.asarray(json.dumps(meta, default=str))
             if any(x != REFERENCE for x, _ in items):
@@ -549,6 +581,13 @@ def measure_i3pcf(mock, cfg, names):
     fp, W, measure = I3PCF_CACHE[obs]
     d = mock.data(obs)
     bins = [d[parse_field(n)[1]] for n in names]
+    if cfg['maps'].get('mean_subtraction'):           # same per-bin mean removal as the mass maps
+        F = Fields(mock, cfg, '.', {})
+        bins = [dict(x) for x in bins]
+        for n, x in zip(names, bins):
+            w = F.mean_weights(obs, parse_field(n)[1], x, o['frame'])
+            for k in ('e1', 'e2'):
+                x[k] = x[k] - np.sum(w*x[k], dtype=np.float64)/np.sum(w)
     sim_frame = o['frame'] == 'simulation'
     src = ss.frame_pixels(1024, mock.r) if sim_frame and mock.r else None
     g, w = i3pcf.footprint_shear(bins, fp, W, src=src, mirror=sim_frame and ss.MIRROR[mock.r])
@@ -577,11 +616,10 @@ def main():
     if args.maps_dtype:
         cfg['maps']['dtype'] = args.maps_dtype
     sets = args.sets or [k for k, v in cfg['sets'].items() if v.get('default', True)]   # opt-in sets need --sets
-    missing = sorted({str(p) for s in sets for x in args.stats if x in ('peaks', 'pdf')
-                      for p in stat_products(cfg, s, x).values() if not p.exists()})
-    if missing:                        # fail fast instead of in every task
-        sys.exit('missing configuration products (build them with build_reference.py from a --stats reference pass):\n  '
-                 + '\n  '.join(missing))
+    bad = check_products(cfg, sets, args.stats)
+    if bad:                            # fail fast instead of in every task
+        sys.exit('configuration products (build them with build_reference.py from a --stats reference pass):\n  '
+                 + '\n  '.join(bad))
     signal.signal(signal.SIGTERM, lambda *a: sys.exit(143))    # Slurm time limit: run the finally clauses
     i, n = map(int, args.worker.split('/'))
     tasks = [(s, m, b, r) for s in args.sims for m in args.models for b in args.baryons for r in args.rots][i::n]

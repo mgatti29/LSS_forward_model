@@ -3,7 +3,7 @@
 
 Writes OUT/data_<SAMPLE>.npy = {bin: {e1, e2, idx_, n_source, w_sum, var_e}, 'data_provenance': {...}} with exactly the
 mock keys the measurement reads (e1, e2, idx_; NSIDE 1024 RING, catalogue = data frame), (var_e: shape-noise variance per component of
-each pixel value) and OUT/pixel_weights_<SAMPLE>.npz (idx_<bin>, w_<bin>: sum w, BFD N; the weights of the
+each pixel value) and OUT/pixel_weights_<SAMPLE>.npz (didx_<bin> = pixel index differences, w_<bin>: sum w, BFD N; the weights of the
 catalogue-level mean shear, for maps.mean_subtraction of measure_mocks.py), from the catalogues the mock
 makers use (config/large_inputs.json, staged in $DES_DECADE_INPUTS; sha256 recorded):
 
@@ -137,8 +137,10 @@ def main():
         d['data_provenance'] = prov
         np.save(out/f'data_{s}.npy', d, allow_pickle=True)
         # per-pixel weights of the catalogue-level mean (sum w; BFD: N), data frame: mean-subtraction product
-        np.savez(out/f'pixel_weights_{s}.npz', nside=NSIDE, **{f'idx_{t}': d[t]['idx_'] for t in prov['bins']},
-                 **{f'w_{t}': d[t]['n_source' if s == 'BFD' else 'w_sum'] for t in prov['bins']})
+        # compact (as committed in config/weights/<version>): idx = cumsum(didx), float32 weights (rel. rounding <= 6e-8)
+        np.savez_compressed(out/f'pixel_weights_{s}.npz', nside=np.int64(NSIDE),
+                            **{f'didx_{t}': np.diff(d[t]['idx_'], prepend=0).astype(np.int32) for t in prov['bins']},
+                            **{f'w_{t}': d[t]['n_source' if s == 'BFD' else 'w_sum'].astype(np.float32) for t in prov['bins']})
         report[s] = {k: prov[k] for k in ('bins', 'mask_vs_mock') if k in prov}
         print(s, f'{time.time() - t0:.0f} s', json.dumps(report[s], default=str), flush=True)
     (out/'data_maps.json').write_text(json.dumps(report, indent=1, default=str) + '\n')

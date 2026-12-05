@@ -70,7 +70,7 @@ def main():
         return z[k].astype(np.float64)*q
 
     # pass 1: normalisation inputs, extrema ranges, task list
-    mean, var, lo, hi, qhash, tasks, used = defaultdict(list), defaultdict(list), {}, {}, {}, [], []
+    mean, var, lo, hi, qhash, mhash, tasks, used = defaultdict(list), defaultdict(list), {}, {}, {}, {}, [], []
     for f in files:
         with np.load(f, allow_pickle=False) as z:
             meta = json.loads(str(z['meta/json']))
@@ -82,6 +82,9 @@ def main():
                 h = str(z[f'{s}/reference/config_hash'])
                 if qhash.setdefault(s, h) != h:
                     sys.exit(f'{f}: {s} calibration measured with another configuration')
+                m_ = str(z[f'{s}/reference/maps_hash']) if f'{s}/reference/maps_hash' in z.files else None
+                if mhash.setdefault(s, m_) != m_:
+                    sys.exit(f'{f}: {s} calibration maps made with another map definition')
             for k in z.files:
                 m = KEY.match(k)
                 if not m or m['set'] not in args.sets:
@@ -150,6 +153,7 @@ def main():
         git = None
     prov = dict(date=time.strftime('%Y-%m-%d %H:%M:%S'), code_git=git, sets=args.sets, n_maps=n_maps,
                 simulations=sims, measurement_config_hash=qhash,
+                maps_hash=mhash, maps_definition=meta['config']['maps'],
                 algorithm=dict(pdf_norm='mean = average mask mean, rms = sqrt(average mask variance) over the maps',
                                extrema='summary_statistics.pooled_extrema_edges', nbins=args.nbins,
                                min_per_map=args.min_per_map, fine_factor=args.fine_factor,
