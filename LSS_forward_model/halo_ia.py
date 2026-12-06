@@ -1,5 +1,6 @@
 """Halo-shape projection and portable intrinsic-alignment source modelling."""
 
+import warnings
 from functools import lru_cache
 
 import frogress
@@ -1310,7 +1311,8 @@ def _IA_target_group(group):
                                                             shell_index) if inside.any() else None)
             if hosts[(lower, upper)] is None:
                 if target_count > 0:
-                    raise ValueError(f"No eligible IA hosts in shell {shell_index}")
+                    warnings.warn(f"No eligible IA hosts in shell {shell_index} "
+                                  f"(target {k}, {target_count} sources): zero IA contribution")
                 continue
             batch = populate_IA_halo_shell(
                 hosts[(lower, upper)][0], target_count, t["model_parameters"], st["cosmo_bundle"],
