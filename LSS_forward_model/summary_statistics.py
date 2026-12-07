@@ -61,13 +61,14 @@ def sparse_to_map(idx, values, npix, out=None):
     return m
 
 
-def ks_E_map(e1, e2, nside, lmax, lmin):
-    """Production Kaiser-Squires: E-mode convergence map and its alm (l < lmin and l < 2 removed)."""
+def ks_E_map(e1, e2, nside, lmax, lmin, iter=0):
+    """Production Kaiser-Squires: E-mode convergence map and its alm (l < lmin and l < 2 removed).
+    iter: healpy map2alm iteration count (0 = single-pass, sufficient at NSIDE >= 1024)."""
     ell = np.arange(lmax + 1.0)
     with np.errstate(divide='ignore', invalid='ignore'):
         f = ((ell*(ell + 1.))/((ell + 2.)*(ell - 1)))**0.5
     f[:max(lmin, 2)] = 0.0
-    alm = hp.almxfl(hp.map2alm([e1, e1, e2], lmax=lmax, pol=True)[1], f)
+    alm = hp.almxfl(hp.map2alm([e1, e1, e2], lmax=lmax, pol=True, iter=iter)[1], f)
     return hp.alm2map(alm, nside=nside, lmax=lmax, pol=False), alm
 
 

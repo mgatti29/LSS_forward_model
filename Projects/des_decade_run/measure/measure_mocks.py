@@ -249,7 +249,7 @@ class Fields:
             src = self.frame(m['nside']) if o[0]['frame'] == 'simulation' else None
             mask = mask[src] if src is not None else mask
             t0 = self.clock('read', t0)
-            E, alm = ss.ks_E_map(e1, e2, m['nside'], m['lmax'], m['lmin'])
+            E, alm = ss.ks_E_map(e1, e2, m['nside'], m['lmax'], m['lmin'], iter=m.get('ks_iter', 0))
             del e1, e2
             t0 = self.clock('mass_map', t0)
             E, alm = ss.to_data_frame(E, alm, src, m['lmax'])
