@@ -5,7 +5,9 @@
 # Site-specific Slurm options (account, constraint, partition, QOS, time) go on the sbatch command line.
 # usage: MEASURE_ENV=site/env_gpu.sh sbatch -N 1 --gpus-per-node=G [-A ACC -C CONSTRAINT -q QOS -t TIME] \
 #            submit_measure_gpu.sh MANIFEST [extra measure_gpu.py options, e.g. --stats dst --wavelet complex]
-#   NERSC Perlmutter: sbatch -A <acct>_g -C gpu -q regular -N 1 --gpus-per-node=4 -t 06:00:00 ...
+#   NERSC Perlmutter: sbatch -A <acct>_g -C "gpu&hbm40g" -q regular -N 1 --gpus-per-node=4 --exclusive -t 06:00:00 ...
+#   Production: MANIFEST chunks of ~80 simulations (make_manifest.sh SUITE 80) with --stats dst i3pcf; whole nodes
+#   (i3PCF geometry loads need up to 91 GB host RAM each, serialised per node); see README "GPU production".
 #   CESGA FT3 (2 x A100 per node, 32 CPUs per GPU): sbatch -A cscot -p medium -q medium -N 1 --gres=gpu:a100:2 \
 #       --cpus-per-task=64 --mem=240G -t 1-00:00:00 ...   (PREFETCH=3, PREP_THREADS=10 use the 32 cores of a GPU)
 #   outputs: $STATS_BASE/production/<suite>/<run>/stats_gpu_<model>_b<b>_r<r>.npz (dST),
@@ -16,6 +18,8 @@ set -euo pipefail
 manifest="${1:?usage: submit_measure_gpu.sh MANIFEST [measure_gpu.py options]}"; shift
 source "${MEASURE_ENV:?set MEASURE_ENV=/path/to/site/env_gpu.sh (see env_gpu_template.sh)}"
 mapfile -t sims < "$manifest"
+# i3PCF: the exact production pair files must be present (copied, never rebuilt; config/I3PCF_PAIRS.md)
+if [[ " $* " == *" i3pcf"* ]]; then bash "$MEASURE/slurm/verify_i3pcf_pairs.sh"; fi
 ngpu=$(nvidia-smi -L | wc -l)
 out="$STATS_BASE/production"
 mkdir -p "$out" logs

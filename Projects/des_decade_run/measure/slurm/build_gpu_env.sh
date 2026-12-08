@@ -33,7 +33,7 @@ export PATH=$ENV/bin:$PATH PKG_CONFIG_PATH=$ENV/lib/pkgconfig:${PKG_CONFIG_PATH:
 export DUCC0_USE_NANOBIND=1 DUCC0_USE_CUDA=1 DUCC0_CUDA_ARCH=$CUDA_ARCH CUDACXX=$(command -v nvcc)
 export DUCC0_XLA_INCLUDE=$("$PY" -c "import jax.ffi; print(jax.ffi.include_dir())")
 "$PY" -m pip install --no-deps --no-build-isolation "$SRC/ducc_cuda"
-# PixPoint 8.1.0 declares python >= 3.12 but compiles and passes its tests on 3.11 (GPU_ENVIRONMENT.md)
+# PixPoint 8.1.0 declares python >= 3.12 but compiles and runs on 3.11; the i3PCF is validated end to end (GPU_ENVIRONMENT.md)
 "$PY" -m pip install --no-deps --ignore-requires-python "$SRC/pixpoint"
 "$PY" - <<'EOF'
 import ducc0, pixell, jax, cupy, pixpoint

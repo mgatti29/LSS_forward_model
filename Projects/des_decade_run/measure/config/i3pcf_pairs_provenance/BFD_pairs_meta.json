@@ -1,0 +1,29 @@
+{
+ "sample": "BFD",
+ "footprint_source": "/global/cfs/cdirs/m5099/DESY6_bfd/BFD_light_N3_mask.npz",
+ "footprint_pixels": 1511282,
+ "footprint_sha256": "6c41303395c3bfaaafd1f55a9874b0e1e7874da0f6d246e37b8823e74b15de01",
+ "pixpoint_version": "8.1.0",
+ "scales": {
+  "110": {
+   "preprocess_s": 650.2544720172882,
+   "total_s": 708.5954701900482,
+   "file_bytes": 8922927130
+  },
+  "70": {
+   "preprocess_s": 165.60027480125427,
+   "total_s": 247.04509258270264,
+   "file_bytes": 10242944572
+  },
+  "30": {
+   "preprocess_s": 456.47917342185974,
+   "total_s": 1309.159648656845,
+   "file_bytes": 19677225878
+  },
+  "50": {
+   "preprocess_s": 340.4463927745819,
+   "total_s": 469.22283411026,
+   "file_bytes": 23668909928
+  }
+ }
+}

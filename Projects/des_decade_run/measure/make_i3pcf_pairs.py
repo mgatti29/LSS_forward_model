@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""Pair files of the i3PCF (PixPoint 8.1.0 format) for one sample footprint: reproducible on any cluster.
+"""Pair files of the i3PCF (PixPoint 8.1.0 format) for one sample footprint.
+
+PRODUCTION DOES NOT REBUILD PAIR FILES: the production files are copied and checksummed (config/I3PCF_PAIRS.md,
+slurm/verify_i3pcf_pairs.sh). Rebuilding the DESY6/SGC/NGC files with this script selects different patch centres
+than the historical files (SGC 110': 4723 vs 3940 patches), i.e. a different estimator; use it for new footprints.
 
 The pair file fixes the patch centres, the radial binning, the treecode levels and the footprint of the measurement;
 it is built by pixpoint.Integrated3PCF.preprocess() on the object LSS_forward_model.i3pcf.integrated3pcf creates
 (the parameters of the production run, run_i3pcf.py), and read back by i3pcf.I3PCF / summary_statistics_gpu.I3PCFGPU
 with load_pairs.  The footprint is the union over bins of the NSIDE-1024 pixels with a catalogue weight
 (i3pcf.footprint_weights), taken from the pixel-weight product of the sample (config/weights/v1/pixel_weights_<S>.npz:
-didx_<b>, w_<b>; validated equal to the catalogue sums) or from the catalogue itself; BFD (proposal, not adopted):
+didx_<b>, w_<b>; validated equal to the catalogue sums) or from the catalogue itself; BFD (production, 2026-12-08):
 the union of the N >= 3 pixels of the N3 mask product (BFD_light_N3_mask.npz, pix_<b>).
 
 PixPoint must be 8.1.0: 8.2.x moves the patch / aperture centring, i.e. defines a different estimator.

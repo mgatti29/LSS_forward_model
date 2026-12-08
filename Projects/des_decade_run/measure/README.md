@@ -232,10 +232,39 @@ Environment, versions and the 40/80 GB memory budget: `slurm/GPU_ENVIRONMENT.md`
 (driver vs direct computation, restart, labels, hashes), `tests/test_i3pcf_gpu.py`, and the estimator validation in
 `tests/dst/` (README there).
 
+### GPU production (frozen 2026-12-08)
+
+The GPU estimators are frozen (dST: `DST_DEFAULT`; i3PCF: band-limited, `statistics.i3pcf`, pair files
+`config/I3PCF_PAIRS.md`). Production recipe, any site:
+
+1. **Environment:** `slurm/build_gpu_env.sh` (JAX cuda12, ducc0 with CUDA SHTs, pixell `jax` branch, somapy 4774821,
+   cupy, PixPoint 8.1.0; asserts the versions), then copy `slurm/env_gpu_template.sh` to the site and set `LFM`
+   (GitHub main), `PYTHON`, `SPHERICAL_ST_REPO`, `I3PCF_PAIRS_DIR`, caches on scratch, `MOCKS_BASE`, `STATS_BASE`.
+   Requirements and memory budget: `slurm/GPU_ENVIRONMENT.md`.
+2. **Pair files (i3PCF):** transfer the 16 files from the NERSC master copy and run
+   `slurm/verify_i3pcf_pairs.sh --full DIR` once (SHA-256, `config/i3pcf_pairs.sha256`). Never regenerate them
+   (a rebuild gives different patches). `submit_measure_gpu.sh` checks existence and sizes before each i3PCF job.
+3. **Manifests:** `MOCKS_BASE=... bash slurm/make_manifest.sh SUITE 80`: chunks of ~80 simulations per job. Each GPU
+   loads its samples' pair geometries once per job (~100 s per scale group, loads serialised per node, ~10-15 min
+   per job) and the JAX compilation once per process, so large chunks amortise them. Expected cost per simulation
+   (16 realisations x 4 samples) on a 4 x A100-40GB node: dST ~60 s, i3PCF ~100-150 s (CPU preparation, ~3 s per
+   realisation and scale group with 2 workers) -> ~80 simulations in ~5 h; use `-t 06:00:00`. On CESGA FT3 (2
+   GPUs per node) ~6 min per simulation -> 80 simulations in ~8 h.
+4. **Submit:** `MEASURE_ENV=<site>/env_gpu.sh sbatch <site options> slurm/submit_measure_gpu.sh manifests/runsW/all_NNN
+   --stats dst i3pcf`. `--stats dst` or `--stats i3pcf` measures one statistic alone; the other can be added later
+   in a separate job.
+5. **Restarts / no recomputation:** every output entry carries its configuration hash (dST per set and family,
+   i3PCF per set and scale); entries already present with the current hash are skipped, so a resubmission of the
+   same manifest (after a time limit, failure or with a statistic added) measures only what is missing. A
+   different hash for an existing entry is an error unless `--rerun` is given (never in production).
+6. **Release:** `release_check.py campaigns/<site>_gpu_plan.json SIM...` (`nersc_gpu_plan.json`,
+   `cesga_gpu_plan.json`: dst + i3pcf for the four samples) before deleting any transferred mock.
+
 ### Campaigns on several clusters: when may transferred mocks be deleted?
 
 Each cluster measures the statistics assigned to it (`campaigns/<site>_plan.json`; NERSC: `nersc_gpu_plan.json`, dST
-of the four samples; LADON: the CPU statistics).  `release_check.py PLAN SIM [SIM ...] --list released.txt` reports a
+and i3PCF of the four samples; CESGA and LADON: the CPU statistics, run independently; the GPU statistics follow
+separately (`cesga_gpu_plan.json`), and mocks deleted after the CPU release are transferred again for them).  `release_check.py PLAN SIM [SIM ...] --list released.txt` reports a
 simulation as releasable only when every assigned statistic of every task (IA model x baryon draw x rotation) exists
 with the current configuration hash and finite values, for both drivers of that cluster; it writes `release_<cpu|gpu>.json`
 next to the outputs and never deletes anything.  Delete transferred mocks only from its released list.
