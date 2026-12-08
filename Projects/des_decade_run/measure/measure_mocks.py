@@ -581,6 +581,13 @@ def i3pcf_mean_subtraction(cfg):
     return bool(cfg['maps'].get('mean_subtraction')) if v is None else bool(v)
 
 
+def i3pcf_bandlimit(cfg):
+    """(lmin, lmax) of statistics.i3pcf.bandlimit (production: the mass-map cuts 50 <= l <= 2000, E and B), or None:
+    the historical unfiltered estimator (shear of the stored pixels as measured; kept for regression tests)."""
+    v = cfg['statistics'].get('i3pcf', {}).get('bandlimit')
+    return None if not v else (int(v['lmin']), int(v['lmax']))
+
+
 def i3pcf_footprint(cfg, obs, nbins):
     """(fp, W, pair-file pattern) of the i3PCF of a shear observable: the fixed data-frame footprint and pixel weights
     of its pair geometry.  Weighted catalogues (DESY6, SGC, NGC; run_i3pcf.py): footprint = pixels with catalogue
@@ -607,10 +614,14 @@ def i3pcf_footprint(cfg, obs, nbins):
     return fp, W, str(resolve(S['pairs'][obs]))
 
 
-def i3pcf_inputs(mock, cfg, names):
-    """Inputs of the i3PCF of one shear set, shared by the CPU wrapper and the GPU driver: observable, sparse bins
-    (per-bin weighted mean removed if i3pcf_mean_subtraction; non-finite pixels keep weight 0 downstream), frame
-    permutation src (None: stored in the data frame) and the e2 mirror flag."""
+def i3pcf_inputs(mock, cfg, names, EB=None, frames=None):
+    """Inputs of the i3PCF of one shear set, shared by the CPU wrapper and the GPU driver (mocks and observed data):
+    observable, sparse bins (per-bin weighted mean removed if i3pcf_mean_subtraction; band-limited to
+    i3pcf_bandlimit with ss.bandlimit_sparse, in the stored frame, then read back on the stored pixels; non-finite
+    pixels keep weight 0 downstream), frame permutation src (None: stored in the data frame) and the e2 mirror flag.
+    EB: per bin, the (E, B) alm of the same full-sky input map already computed for the mass maps (measure_gpu.py;
+    only valid when the mass maps and the i3PCF remove the same mean), so the analysis is not repeated.  frames:
+    a cache of frame permutations {(nside, rot): src} shared across calls (Fields.src)."""
     obs = {o for n in names for o in parse_field(n)[0]}
     if len(obs) != 1:
         raise ValueError('i3pcf: one shear observable per set')
@@ -623,14 +634,23 @@ def i3pcf_inputs(mock, cfg, names):
         bad = int(np.sum(~(np.isfinite(x['e1']) & np.isfinite(x['e2']))))
         if bad > lim * x['idx_'].size:
             raise ValueError(f'{n}: {bad} of {x["idx_"].size} stored pixels have non-finite shear (> {lim:g})')
+    F = Fields(mock, cfg, '.', {})
+    if frames is not None:
+        F.src = frames
     if i3pcf_mean_subtraction(cfg):                   # same per-bin weighted mean removal as the mass maps
-        F = Fields(mock, cfg, '.', {})
         bins = [dict(x) for x in bins]
         for n, x in zip(names, bins):
             mu = ss.weighted_mean_shear(x['e1'], x['e2'], F.mean_weights(obs, parse_field(n)[1], x, o['frame']))
             x['e1'], x['e2'] = x['e1'] - mu[0], x['e2'] - mu[1]     # non-finite pixels stay non-finite: weight 0
+    band = i3pcf_bandlimit(cfg)
+    if band:                                          # harmonic band limit of the spin-2 field (E and B), stored frame
+        if cfg['maps']['nside'] != 1024:
+            raise ValueError('i3pcf: band limit implemented for the NSIDE-1024 stored maps')
+        bins = [ss.bandlimit_sparse(x, 1024, *band, EB=None if EB is None else EB[i]) for i, x in enumerate(bins)]
+    elif EB is not None:
+        raise ValueError('i3pcf_inputs: EB given but statistics.i3pcf.bandlimit is off')
     sim_frame = o['frame'] == 'simulation'
-    src = ss.frame_pixels(1024, mock.r) if sim_frame and mock.r else None
+    src = F.frame(1024) if sim_frame else None
     return obs, bins, src, bool(sim_frame and ss.MIRROR[mock.r])
 
 

@@ -9,6 +9,11 @@ source-weighted merged map; 110' (NSIDE 512, weighted mean of the 4 children): z
 The only additions: maps stored in either frame (src / mirror from summary_statistics.frame_pixels: rot 2, 3 flip
 e2 when a simulation-frame map is pulled to the data frame) and a check that every mock pixel is a footprint pixel.
 pixpoint is imported lazily so that the CPU pipeline never needs it.
+
+Production input (2026-12-08): the sparse bins passed to footprint_shear are band-limited first
+(summary_statistics.bandlimit_sparse: E and B kept for 50 <= l <= 2000, read back on the stored pixels; driven by
+statistics.i3pcf.bandlimit in measure_mocks.i3pcf_inputs).  Everything here is unchanged and also measures the
+historical unfiltered inputs.
 """
 from itertools import combinations_with_replacement
 import numpy as np

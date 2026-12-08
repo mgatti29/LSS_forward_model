@@ -114,14 +114,46 @@ def to_data_frame(E_map, alm, src, lmax):
     return E_map, hp.map2alm(E_map, lmax=lmax)
 
 
-def ks_E_alm(e1, e2, lmax, lmin):
+def shear_EB_alm(e1, e2, lmax):
+    """E and B alm of a full-sky spin-2 shear map (single-pass healpy analysis): the transform shared by the mass
+    maps (ks_E_alm) and the band-limited i3PCF input (bandlimit_sparse)."""
+    return hp.map2alm_spin([e1, e2], 2, lmax=lmax)
+
+
+def ks_E_alm(e1, e2, lmax, lmin, EB=None):
     """E-mode convergence alm of ks_E_map without the map (single-pass spin-2 analysis, as ks_E_map with
-    iter=0; identical coefficients)."""
+    iter=0; identical coefficients).  EB: shear_EB_alm(e1, e2, lmax) if already computed."""
     ell = np.arange(lmax + 1.0)
     with np.errstate(divide='ignore', invalid='ignore'):
         f = ((ell*(ell + 1.))/((ell + 2.)*(ell - 1)))**0.5
     f[:max(lmin, 2)] = 0.0
-    return hp.almxfl(hp.map2alm_spin([e1, e2], 2, lmax=lmax)[0], f)
+    return hp.almxfl((shear_EB_alm(e1, e2, lmax) if EB is None else EB)[0], f)
+
+
+def bandlimit_shear(EB, nside, lmin, lmax):
+    """Band-limited shear maps (g1, g2) at nside: E and B alm both kept for lmin <= l <= lmax (top hat, the cuts of
+    the mass maps), synthesised as a spin-2 field.  EB: (E, B) alm of any lmax >= lmax (truncated to lmax)."""
+    L = hp.Alm.getlmax(len(EB[0]))
+    if L < lmax:
+        raise ValueError(f'bandlimit_shear: alm lmax {L} < {lmax}')
+    f = np.zeros(lmax + 1)
+    f[lmin:] = 1.0
+    E, B = (hp.almxfl(hp.resize_alm(a, L, L, lmax, lmax) if L > lmax else a, f) for a in EB[:2])
+    return hp.alm2map_spin([E, B], nside, 2, lmax)
+
+
+def bandlimit_sparse(d, nside, lmin, lmax, EB=None):
+    """Band-limited i3PCF input of one stored bin {idx_, e1, e2} (stored frame): the full-sky map of
+    sparse_shear_input (non-finite pixels zero; mean already removed by the caller if wanted), its E/B analysis
+    (or EB, the same transform computed for the mass maps), bandlimit_shear, and the values read back at the stored
+    pixels (the footprint mask reapplied: weights unchanged).  Non-finite input pixels stay NaN (weight 0)."""
+    idx = np.asarray(d['idx_'])
+    good = np.isfinite(d['e1']) & np.isfinite(d['e2'])
+    if EB is None:
+        e1, e2, _, _ = sparse_shear_input(d, hp.nside2npix(nside), max_bad_frac=1.0)
+        EB = shear_EB_alm(e1, e2, lmax)
+    g1, g2 = bandlimit_shear(EB, nside, lmin, lmax)
+    return dict(idx_=idx, e1=np.where(good, g1[idx], np.nan), e2=np.where(good, g2[idx], np.nan))
 
 
 def data_frame_alm(alm, lmax, rot, delta_rot=0.0):

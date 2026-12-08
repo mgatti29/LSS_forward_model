@@ -215,6 +215,47 @@ def main():
         check('more non-finite pixels than max_bad_frac raise', False)
     except ValueError:
         check('more non-finite pixels than max_bad_frac raise', True)
+    # 9. band-limited spin-2 shear (i3PCF input): E and B kept for lmin <= l <= lmax, read back on the stored pixels
+    ns, L = 128, 256
+    npx = hp.nside2npix(ns)
+    ell = np.arange(L + 1)
+    clE, clB = 1e-9*(ell + 10.)**-1.2, 0.5e-9*(ell + 10.)**-1.2
+    np.random.seed(9)
+    E, B = (hp.synalm(c, lmax=L) for c in (clE, clB))
+    f_in = ((ell >= 30) & (ell <= 150)).astype(float)
+    g1, g2 = hp.alm2map_spin([hp.almxfl(E, f_in), hp.almxfl(B, f_in)], ns, 2, L)      # band-limited E+B field
+    full = dict(idx_=np.arange(npx), e1=g1, e2=g2)
+    o = ss.bandlimit_sparse(full, ns, 20, 200)
+    err = np.sqrt(np.mean((o['e1'] - g1)**2 + (o['e2'] - g2)**2)/np.mean(g1**2 + g2**2))
+    check('bandlimit_sparse: in-band full-sky E+B field passes unchanged (single-pass analysis)', err < 2e-3, f'rel rms {err:.1e}')
+    g1w, g2w = hp.alm2map_spin([E, B], ns, 2, L)                                     # full-band field
+    o = ss.bandlimit_sparse(dict(idx_=np.arange(npx), e1=g1w, e2=g2w), ns, 30, 150)
+    Eo, Bo = ss.shear_EB_alm(o['e1'], o['e2'], L)
+    pe, pb = hp.alm2cl(Eo), hp.alm2cl(Bo)
+    out_band = (ell < 30) | (ell > 150)
+    keep = np.allclose(pe[~out_band], hp.alm2cl(E)[~out_band], rtol=5e-3) and np.allclose(pb[~out_band], hp.alm2cl(B)[~out_band], rtol=5e-3)
+    leak = max(pe[out_band][2:].max()/pe[~out_band].max(), pb[out_band][2:].max()/pb[~out_band].max())
+    check('bandlimit_sparse: E and B both kept in band, removed outside', keep and leak < 1e-4, f'leak {leak:.1e}')
+    idx = np.sort(rng.choice(npx, npx//3, replace=False))
+    d = dict(idx_=idx, e1=g1w[idx].copy(), e2=g2w[idx].copy())
+    d['e1'][:3] = np.nan
+    o1 = ss.bandlimit_sparse(d, ns, 30, 150)
+    m1, m2, _, _ = ss.sparse_shear_input(d, npx, max_bad_frac=1.0)
+    o2 = ss.bandlimit_sparse(d, ns, 30, 150, EB=ss.shear_EB_alm(m1, m2, 150))    # mass-map transform reused (same lmax)
+    o3 = ss.bandlimit_sparse(d, ns, 30, 150, EB=ss.shear_EB_alm(m1, m2, 200))    # larger alm lmax, truncated
+    d3 = np.nanmax(np.abs(o3['e1'] - o1['e1']) + np.abs(o3['e2'] - o1['e2']))/np.nanmax(np.abs(o1['e1']))
+    check('bandlimit_sparse: reused E/B alm == own analysis (bitwise; lmax > band: round-off); idx_ kept; non-finite pixels stay NaN',
+          np.array_equal(o1['e1'], o2['e1'], equal_nan=True) and np.array_equal(o1['e2'], o2['e2'], equal_nan=True) and d3 < 1e-12
+          and np.array_equal(o1['idx_'], idx) and np.all(np.isnan(o1['e1'][:3])) and np.all(np.isnan(o1['e2'][:3]))
+          and np.all(np.isfinite(o1['e1'][3:])))
+    worst = 0.0
+    for r in range(1, 4):                            # band limit in the stored frame == in the data frame
+        src = ss.frame_pixels(ns, r)
+        sg = -1.0 if ss.MIRROR[r] else 1.0
+        a = ss.bandlimit_sparse(dict(idx_=np.arange(npx), e1=g1w, e2=g2w), ns, 30, 150)
+        b = ss.bandlimit_sparse(dict(idx_=np.arange(npx), e1=g1w[src], e2=sg*g2w[src]), ns, 30, 150)
+        worst = max(worst, np.sqrt(np.mean((a['e1'][src] - b['e1'])**2 + (sg*a['e2'][src] - b['e2'])**2)/np.mean(b['e1']**2 + b['e2']**2)))
+    check('bandlimit_sparse commutes with the frame permutation + e2 mirror (rot 1-3)', worst < 2e-3, f'rel rms {worst:.1e}')
     print(f'{sum(OK)}/{len(OK)} passed, {len(SKIPPED)} skipped (production comparisons need LFM_RR2_DIR)')
     sys.exit(0 if all(OK) else 1)
 

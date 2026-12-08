@@ -16,7 +16,10 @@ A task is one mock (simulation, IA model, baryon draw b, rotation r) or the obse
   3. dST: the data-frame E-mode alm (zero padded to statistics.dst.lmax) of the bins, one cached estimator per
      (sample, mask, settings), mask = intersection of the stored pixels of the set's fields (data frame);
      families P00 S1 D01 D11 C01 C11 orientation- (and parity-) averaged (statistics.dst.level), optional raw;
-  4. i3pcf: measure_mocks.measure_i3pcf (pixpoint; optional, see statistics.i3pcf).
+  4. i3pcf (EXPERIMENTAL, --stats i3pcf): inputs of measure_mocks.i3pcf_inputs prepared in the prefetch workers,
+     band-limited (statistics.i3pcf.bandlimit: E and B kept for 50 <= l <= 2000, resynthesised and read back on the
+     stored pixels) reusing the E/B analysis of step 2 when the set also measures the dST; measured on the GPU by
+     summary_statistics_gpu.I3PCFGPU (pixpoint 8.1.0, fixed pair files).
 Output: stats_gpu_{model}_b{b}_r{r}.npz next to the CPU stats file (or --out/<sim_id>/), entries
 <set>/dst_<wavelet>_<FAM>/{values, labels, config_hash} (one hash per family: families are independent and
 restartable), <set>/i3pcf/..., params/*, mean_shear/*, meta/json (timings, GPU, code version).  Existing entries
@@ -116,14 +119,15 @@ def pad_alm(alm, lmax_in, lmax_out):
     return out
 
 
-def mass_map_alms(mock, cfg, names, timings):
+def mass_map_alms(mock, cfg, names, timings, keep_EB=False):
     """Data-frame E alm (n_fields, nalm(lmax of maps)), data-frame masks and removed mean shears of the fields of one
     set: the input step of the CPU driver (measure_mocks.Fields.shear_input: non-finite stored pixels zeroed and
-    masked, per-bin weighted mean removed), then its mass map in harmonic space."""
+    masked, per-bin weighted mean removed), then its mass map in harmonic space.  keep_EB: also return the
+    stored-frame (E, B) shear alm of every field (reused by the band-limited i3PCF input, i3pcf_prepare)."""
     m = cfg['maps']
     F = mm.Fields(mock, cfg, '.', {})
     F.src = _FRAME                                  # frame permutations cached per prefetch worker
-    alms, masks, means = [], [], {}
+    alms, masks, means, EBs = [], [], {}, []
     for name in names:
         obs, b = mm.parse_field(name)
         if len(obs) != 1 or cfg['observables'][obs[0]]['kind'] != 'shear':
@@ -138,30 +142,54 @@ def mass_map_alms(mock, cfg, names, timings):
         # data frame exactly (to_data_frame's iter-3 re-analysis of the permuted map agrees to ~1e-7)
         if m.get('ks_iter', 0) != 0:
             raise ValueError('the GPU driver implements the single-pass KS (maps.ks_iter = 0)')
-        alm = ss.data_frame_alm(ss.ks_E_alm(e1, e2, m['lmax'], m['lmin']), m['lmax'], rot)
+        EB = ss.shear_EB_alm(e1, e2, m['lmax'])
+        alm = ss.data_frame_alm(ss.ks_E_alm(e1, e2, m['lmax'], m['lmin'], EB=EB), m['lmax'], rot)
+        if keep_EB:
+            EBs.append(EB)
         timings['mass_map'] = timings.get('mass_map', 0.0) + time.time() - t0
         alms.append(alm)
         masks.append(np.packbits(mask))
     means.update(F.means)
     if F.t.get('nonfinite_pixels'):
         timings['nonfinite_pixels'] = timings.get('nonfinite_pixels', 0) + F.t['nonfinite_pixels']
-    return np.array(alms), masks, means
+    return (np.array(alms), masks, means) + ((EBs,) if keep_EB else ())
+
+
+def i3pcf_shares_EB(cfg):
+    """The band-limited i3PCF input can reuse the mass maps' E/B analysis: same input map (same mean removal) and
+    an alm lmax covering the band."""
+    band = mm.i3pcf_bandlimit(cfg)
+    return bool(band) and mm.i3pcf_mean_subtraction(cfg) == bool(cfg['maps'].get('mean_subtraction')) \
+        and cfg['maps']['lmax'] >= band[1] and cfg['maps'].get('ks_iter', 0) == 0
+
+
+def i3pcf_prepare(mock, cfg, names, timings, EB=None):
+    """i3PCF inputs of one set in a prefetch worker (measure_mocks.i3pcf_inputs, incl. the band limit): observable,
+    bins reduced to {idx_, e1, e2}, rotation of the stored frame (None: data frame) and mirror flag."""
+    t0 = time.time()
+    obs, bins, src, mirror = mm.i3pcf_inputs(mock, cfg, names, EB=EB, frames=_FRAME)
+    timings['i3pcf_prepare'] = timings.get('i3pcf_prepare', 0.0) + time.time() - t0
+    bins = [{k: np.asarray(x[k]) for k in ('idx_', 'e1', 'e2')} for x in bins]
+    return obs, bins, (mock.r if src is not None else None), mirror
 
 
 _FRAME = {}   # pixel permutations of the rotations, per prefetch worker
 _I3PCF = {}   # summary_statistics_gpu.I3PCFGPU per shear observable (device-resident footprint and pairs)
 
 
-def measure_i3pcf_gpu(mock, cfg, names):
+def measure_i3pcf_gpu(mock, cfg, names, prepared=None):
     """i3PCF (EXPERIMENTAL) of one shear set with summary_statistics_gpu.I3PCFGPU: the inputs of the CPU wrapper
     (measure_mocks.i3pcf_inputs: mean subtraction, frames), footprint, weights and pair files of
     measure_mocks.i3pcf_footprint; validated against i3pcf.I3PCF by tests/test_i3pcf_gpu.py."""
     from LSS_forward_model import summary_statistics_gpu as G
-    obs, bins, src, mirror = mm.i3pcf_inputs(mock, cfg, names)
+    obs, bins, rot, mirror = prepared if prepared is not None else i3pcf_prepare(mock, cfg, names, {})
     if obs not in _I3PCF:
         fp, W, pairs = mm.i3pcf_footprint(cfg, obs, len(names))
         _I3PCF[obs] = G.I3PCFGPU(fp, W, pairs=pairs)
-    key = ('sim', mock.r) if src is not None else 'data'
+    key = ('sim', rot) if rot is not None else 'data'
+    src = None
+    if rot is not None and key not in _I3PCF[obs].maps._lut:      # frame permutation only to build the lookup
+        src = ss.frame_pixels(1024, rot)
     v = _I3PCF[obs](bins, key=key, src=src, mirror=mirror)
     return v, np.array([f'i3pcf|{obs}|{i}' for i in range(v.size)])
 
@@ -175,8 +203,19 @@ def prepare(task, cfg, todo):
     missing = [str(mock.path(o)) for o in obs_used if not mock.path(o).exists()]
     if missing:
         raise FileNotFoundError(f'missing inputs {missing}')
-    out = {st: mass_map_alms(mock, cfg, cfg['sets'][st]['fields'], timings)
-           for st, items in todo.items() if any(x.startswith('dst_') for x, _ in items)}
+    out, share = {}, i3pcf_shares_EB(cfg)
+    for st, items in todo.items():
+        names = cfg['sets'][st]['fields']
+        dst = any(x.startswith('dst_') for x, _ in items)
+        i3 = any(x == 'i3pcf' for x, _ in items)
+        EB = None
+        if dst:
+            r = mass_map_alms(mock, cfg, names, timings, keep_EB=i3 and share)
+            out[st] = r[:3]
+            EB = r[3] if len(r) > 3 else None
+        if i3:                                      # band limit reuses the mass maps' E/B analysis when possible
+            out[('i3pcf', st)] = i3pcf_prepare(mock, cfg, names, timings, EB=EB)
+        del EB
     params = mm.param_entries(mock.params(obs_used))
     timings['prepare_wall'] = time.time() - t0
     return out, params, timings
@@ -251,7 +290,7 @@ def run_task(mock, cfg, todo, prepared, s, args, gpu, version):
                 entries.update({f'{st}/dst_{s["wavelet"]}_raw/{f}': raw[f] for f in D.FAMILIES})
         if any(x == 'i3pcf' for x, _ in items):
             t0 = time.time()
-            v, l = measure_i3pcf_gpu(mock, cfg, names)
+            v, l = measure_i3pcf_gpu(mock, cfg, names, inputs.get(('i3pcf', st)))
             timings['i3pcf'] = timings.get('i3pcf', 0.0) + time.time() - t0
             entries.update({f'{st}/i3pcf/values': v, f'{st}/i3pcf/labels': l,
                             f'{st}/i3pcf/config_hash': np.asarray(dict(items)['i3pcf'])})

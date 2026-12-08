@@ -46,7 +46,7 @@ products are in `config/reference/v1`; only the opt-in i3PCF/ACT entries point t
 | minkowski | fast eStats estimator (production, historical configuration), 14 thresholds on [-3.5, 3.5] in units of each map's rms | 4410 |
 | pdf | fraction of mask pixels per bin of x = (kappa - mean_fid)/rms_fid with the frozen fiducial normalisation of the sample, combination and scale (`config/reference/v1/<SET>_pdf_norm.npz`), 20 bins on [-4, 4], underflow, overflow, map mean, map rms | 2520 |
 | cumulants | unstandardised k2, k3, k4 of the field on the mask pixels (float64), 15 combinations | 315 |
-| i3pcf | GPU, 218 features (4 bins), optional | 218 |
+| i3pcf | GPU, 218 features (4 bins), optional; shear band-limited to 50 <= l <= 2000 (E and B) | 218 |
 
 Default (production) sets, user decision 2026-12-05: the four galaxy samples are measured separately, DESY6
 (metadetection), BFD, SGC and NGC (DECADE), each with its own data vector; joint data vectors are built later by
@@ -183,9 +183,21 @@ i3PCF, EXPERIMENTAL). `--stats dst` (production) and `--stats i3pcf` run indepen
   PixPoint 8.1.0) on the fixed pair geometry of each sample (`$I3PCF_PAIRS_DIR/<SAMPLE>_r<theta_Q>.h5`); DESY6/SGC/NGC:
   footprint and pixel weights from the weighted catalogue; BFD: union of the N >= 3 pixels, weights = galaxy counts N
   (`statistics.i3pcf.footprint`). Inputs `measure_mocks.i3pcf_inputs` (mean subtraction as the maps; non-finite pixels
-  get weight 0; same rejection threshold). GPU engine `I3PCFGPU`, CPU-side reference `i3pcf.I3PCF`. Pair files:
+  get weight 0; same rejection threshold), identical for mocks and data.
+  **Band limit (production since 2026-12-08, `statistics.i3pcf.bandlimit = {lmin: 50, lmax: 2000}`):** the simulations
+  are validated to l = 2000, so each bin's shear (mean removed, stored frame) is written to a full-sky map
+  (non-finite pixels 0), analysed as a spin-2 field (`summary_statistics.shear_EB_alm`, single pass), E and B both kept
+  for 50 <= l <= 2000 (the mass-map cuts), synthesised at NSIDE 1024 and read back on the stored pixels
+  (`summary_statistics.bandlimit_sparse`): footprint mask, pixel weights, apertures, separation bins and triplets are
+  unchanged; the merged and NSIDE-512 maps are formed from the band-limited bins with the historical weights.
+  Filtering in the stored (simulation) frame equals filtering in the data frame (the frame permutation and e2 mirror
+  commute with it, tested). `measure_gpu.py` reuses the E/B analysis of the dST mass maps when a set measures both
+  (bit-identical; +3.4 s CPU per set in the prefetch workers). `bandlimit: null` (or no key) = the historical
+  unfiltered estimator, kept for regression tests; the setting is part of the configuration hash.
+  GPU engine `I3PCFGPU`, CPU-side reference `i3pcf.I3PCF`. Pair files:
   `make_i3pcf_pairs.py` (reproducible; `--compare` checks against existing files). Validation:
-  `tests/validate_i3pcf_e2e.py` (historical script vs wrapper vs GPU), `tests/validate_i3pcf_mocks.py`.
+  `tests/validate_i3pcf_e2e.py` (historical script vs wrapper vs GPU, unfiltered), `tests/validate_i3pcf_mocks.py`,
+  `tests/compare_i3pcf_bandlimit.py` (band-limited vs unfiltered in units of the mock scatter).
 
 ```bash
 source slurm/env_gpu_nersc.sh      # NERSC; other sites: copy slurm/env_gpu_template.sh (build: slurm/build_gpu_env.sh)
