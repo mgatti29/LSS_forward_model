@@ -1,0 +1,9 @@
+{
+ "_doc": "NERSC GPU campaign: statistics assigned to NERSC (release_check.py). dst = directional scattering transform of the four samples (production). Add \"i3pcf\" to gpu.stats once the i3PCF is validated and assigned to NERSC; while it is listed, mocks are kept until it is measured. The CPU statistics are measured on LADON (cpu: null here).",
+ "config": "config/measure.json",
+ "cpu": null,
+ "gpu": {"out": "$STATS_BASE/production", "sets": ["DESY6", "BFD", "SGC", "NGC"], "stats": ["dst"]},
+ "models": ["halo", "nla"],
+ "baryons": [0, 1],
+ "rots": [0, 1, 2, 3]
+}

@@ -61,6 +61,40 @@ def sparse_to_map(idx, values, npix, out=None):
     return m
 
 
+def weighted_mean_shear(e1, e2, weights, good=None):
+    """Per-bin weighted mean shear (mu1, mu2) over the valid (finite) stored pixels."""
+    e1, e2 = np.asarray(e1), np.asarray(e2)            # stored dtype: products as in the historical code
+    good = np.isfinite(e1) & np.isfinite(e2) if good is None else good
+    w = np.asarray(weights)[good]
+    return (np.sum(w*e1[good], dtype=np.float64)/np.sum(w), np.sum(w*e2[good], dtype=np.float64)/np.sum(w))
+
+
+def sparse_shear_input(d, npix, weights=None, e1=None, e2=None, mask=None, max_bad_frac=1e-3, label=''):
+    """Input step shared by the CPU and GPU measurement drivers: one sample's bin (sparse stored pixels d['idx_'],
+    d['e1'], d['e2']) written into full-sky maps (e1, e2, bool mask; new zero maps unless given, later calls overwrite
+    earlier ones: merged footprints).
+
+    Stored pixels with a non-finite e1 or e2 are set to zero and removed from the mask (the historical Gower St
+    production convention: NaN -> 0 and mask = e != 0); more than max_bad_frac of the stored pixels raises.
+    weights (per stored pixel, optional): the per-bin weighted mean shear over the valid pixels is removed.
+    Returns e1, e2, mask, info = {'n_nonfinite', 'mean' (or None)}."""
+    idx = np.asarray(d['idx_'])
+    v1, v2 = np.asarray(d['e1']), np.asarray(d['e2'])  # stored dtype kept (bit-identical to the pre-2026-12-08 driver)
+    good = np.isfinite(v1) & np.isfinite(v2)
+    nbad = int(idx.size - good.sum())
+    if nbad > max_bad_frac * idx.size:
+        raise ValueError(f'{label}: {nbad} of {idx.size} stored pixels have non-finite shear (> {max_bad_frac:g})')
+    mu = None
+    if weights is not None:
+        mu = weighted_mean_shear(v1, v2, weights, good)
+        v1, v2 = v1 - mu[0], v2 - mu[1]
+    e1 = np.zeros(npix) if e1 is None else e1
+    e2 = np.zeros(npix) if e2 is None else e2
+    mask = np.zeros(npix, bool) if mask is None else mask
+    e1[idx], e2[idx], mask[idx] = np.where(good, v1, 0.0), np.where(good, v2, 0.0), good
+    return e1, e2, mask, dict(n_nonfinite=nbad, mean=None if mu is None else np.array(mu))
+
+
 def ks_E_map(e1, e2, nside, lmax, lmin, iter=0):
     """Production Kaiser-Squires: E-mode convergence map and its alm (l < lmin and l < 2 removed).
     iter: healpy map2alm iteration count (0 = single-pass, sufficient at NSIDE >= 1024)."""
@@ -78,6 +112,31 @@ def to_data_frame(E_map, alm, src, lmax):
         return E_map, alm
     E_map = E_map[src]
     return E_map, hp.map2alm(E_map, lmax=lmax)
+
+
+def ks_E_alm(e1, e2, lmax, lmin):
+    """E-mode convergence alm of ks_E_map without the map (single-pass spin-2 analysis, as ks_E_map with
+    iter=0; identical coefficients)."""
+    ell = np.arange(lmax + 1.0)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        f = ((ell*(ell + 1.))/((ell + 2.)*(ell - 1)))**0.5
+    f[:max(lmin, 2)] = 0.0
+    return hp.almxfl(hp.map2alm_spin([e1, e2], 2, lmax=lmax)[0], f)
+
+
+def data_frame_alm(alm, lmax, rot, delta_rot=0.0):
+    """alm of a simulation-frame field moved to the data frame in harmonic space: the exact equivalent of the
+    pixel permutation frame_pixels(nside, rot) (rotation by ROT_ANGLE[rot] in longitude, a_lm -> e^{-i m a} a_lm,
+    then for MIRROR theta -> pi - theta, a_lm -> (-1)^(l+m) a_lm).  to_data_frame re-analyses the permuted map
+    (map2alm, iter 3) and agrees to ~1e-7 of the largest coefficient (relative power 1e-17)."""
+    if rot == 0 and delta_rot == 0:
+        return alm
+    ang = ROT_ANGLE[rot] + delta_rot
+    if ang % 90 or delta_rot:
+        raise ValueError('data_frame_alm: only the exact 90-degree rotations (delta_rot = 0)')
+    ell, m = hp.Alm.getlm(lmax)
+    out = alm * np.exp(-1j * m * np.deg2rad(ang))
+    return out * (-1.0) ** (ell + m) if MIRROR[rot] else out
 
 
 def scalar_alm(kappa, lmax, lmin):

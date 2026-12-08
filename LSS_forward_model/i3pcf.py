@@ -53,27 +53,43 @@ def footprint_shear(bins, fp, W, src=None, mirror=False):
     return g, w
 
 
+def footprint_512(fp):
+    """NSIDE-512 parents (RING) of NSIDE-1024 footprint pixels and the parent index of every pixel."""
+    return np.unique(hp.nest2ring(512, hp.ring2nest(1024, fp)//4), return_inverse=True)
+
+
+def integrated3pcf(fp, theta_Q, device="gpu", fp512=None, scales=SCALES):
+    """pixpoint.Integrated3PCF of one theta_Q on the footprint fp (NSIDE-1024 RING pixels), with the parameters of
+    the production run (run_i3pcf.py, PixPoint 8.1.0): the object used by I3PCF and by make_i3pcf_pairs.py."""
+    import pixpoint
+    nside, theta_min, nside_centers = scales[theta_Q]
+    if fp512 is None:
+        fp512 = footprint_512(fp)[0]
+    mask = np.zeros(hp.nside2npix(nside))
+    mask[fp if nside == 1024 else fp512] = 1
+    return pixpoint.Integrated3PCF.from_mask(
+        nside, mask, nside_centers, patch_size=theta_Q, theta_Q=theta_Q, f_mask=0.5,
+        nbins=int(np.ceil(np.log2(1.6*theta_Q/theta_min) - 1e-9)), theta_min=theta_min,
+        theta_max=1.6*theta_Q, resolution_factor=4.0, cell_moments="quad", device=device, fastmath=False,
+        map_precision="float32", rotation_precision="float32", accumulation_precision="float64",
+        pair_search_precision="float64", pack_pairs=True, pack_host_pairs=True)
+
+
 class I3PCF:
     """One pixpoint.Integrated3PCF per theta_Q on a fixed footprint; reusable for every map of that footprint."""
 
     def __init__(self, fp, nbins, pairs=None, scales=SCALES, device="gpu"):
         import os
-        import pixpoint
         self.fp, self.nbins = fp, nbins
         self.triplets = list(combinations_with_replacement(range(nbins), 3))
-        fp512, self.parent = np.unique(hp.nest2ring(512, hp.ring2nest(1024, fp)//4), return_inverse=True)
+        fp512, self.parent = footprint_512(fp)
         self.corrs = {}
-        for theta_Q, (nside, theta_min, nside_centers) in scales.items():
-            mask = np.zeros(hp.nside2npix(nside))
-            mask[fp if nside == 1024 else fp512] = 1
-            corr = pixpoint.Integrated3PCF.from_mask(
-                nside, mask, nside_centers, patch_size=theta_Q, theta_Q=theta_Q, f_mask=0.5,
-                nbins=int(np.ceil(np.log2(1.6*theta_Q/theta_min) - 1e-9)), theta_min=theta_min,
-                theta_max=1.6*theta_Q, resolution_factor=4.0, cell_moments="quad", device=device, fastmath=False,
-                map_precision="float32", rotation_precision="float32", accumulation_precision="float64",
-                pair_search_precision="float64", pack_pairs=True, pack_host_pairs=True)
+        for theta_Q in scales:
+            corr = integrated3pcf(fp, theta_Q, device=device, fp512=fp512, scales=scales)
             path = pairs.format(theta_Q=theta_Q) if pairs else None
-            if path and os.access(path, os.R_OK):    # pair files fix patch centres, binning and footprint of a run
+            if path:                                  # pair files fix patch centres, binning and footprint of a run
+                if not os.access(path, os.R_OK):      # a named pair file must exist (no silent 1-2 h rebuild)
+                    raise FileNotFoundError(f"i3PCF pair file {path} not readable")
                 corr.load_pairs(path, release_host_pairs=True)
             else:
                 corr.preprocess(release_host_pairs=True)

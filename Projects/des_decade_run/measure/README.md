@@ -149,6 +149,63 @@ Site independent; everything site specific is in one environment file passed as 
    MANIFEST K T`; one job per node and manifest chunk (split the manifest for 2-3 nodes). Resumable.
 5. `collect_stats.py` assembles the data vectors (refuses mixed configuration hashes).
 
+## GPU statistics (`measure_gpu.py`; directional scattering transform, i3PCF)
+
+One persistent process per GPU measures the GPU statistics of a task list; the CPU statistics stay in
+`measure_mocks.py`. Code: `LSS_forward_model/summary_statistics_gpu.py` (part 1: directional spherical scattering
+transform with genuine tomographic crosses, built on somapy, definition in `tests/dst/ESTIMATOR_SPEC.md`; part 2: the
+i3PCF, EXPERIMENTAL). `--stats dst` (production) and `--stats i3pcf` run independently or together.
+
+* **Production `dst` configuration (frozen 2026-12-08, `DST_DEFAULT`; overridable under `statistics.dst` or on the
+  command line):** complex directional wavelets (orders 0, +-1, +-2, +-3), modulus on a 4x refined grid (`refine 4`),
+  per-scale geometries cut to the mask rows widened by 8 degrees (`cut`, `pad 8`), lmax 2047, J_min 6 (six scales),
+  five orientations, `iso_parity` reduction, families P00 S1 D01 D11 C01 C11 (8582 coefficients for 4 bins), mask =
+  intersection of the bin masks. Validation (100 + 30 mocks, `tests/dst/`, units of the across-simulation scatter):
+  refine 8 - refine 4 <= 0.003 sigma (refine 1 aliases 19 finest-scale C11 coefficients by up to 11 sigma); row cut +
+  8 deg - full sphere <= 0.018 sigma (C11; 0.89 sigma without padding; first-layer families identical to 1e-12).
+  Options: `--wavelet real`, `--refine 1|8`, `--pad`, `cut: false` (80 GB GPUs).
+* **Inputs (shared with the CPU driver):** `Fields.shear_input` / `summary_statistics.sparse_shear_input`: stored
+  pixels with non-finite shear are set to zero and removed from that bin's mask (historical convention), the per-bin
+  weighted mean shear is removed over the valid pixels, and a realisation is rejected only if more than
+  `maps.max_nonfinite_fraction` (default 0.001) of a bin's stored pixels are non-finite. Mass-map alm are made on the
+  CPU by `--prefetch` workers (`--prep-threads` threads each) while the GPU measures: KS E mode (`ks_iter = 0`) in
+  harmonic space (`ks_E_alm`), moved to the data frame exactly on the alm (`data_frame_alm`; = the map route at r = 0,
+  1.5e-7 of the largest coefficient for rotated mocks).
+* GPU memory: `XLA_PYTHON_CLIENT_ALLOCATOR=cuda_async` (set by the driver) so that XLA and ducc's CUDA transforms
+  share one pool. Production configuration on an A100-40GB, four samples per task: 33.1 GB peak (nvidia-smi), JAX
+  17.2 GiB; ~14 s GPU per 4-sample task, ~15 s CPU preparation per task with 2 workers.
+* Output `OUT/<sim>/stats_gpu_<model>_b<b>_r<r>.npz`: `<set>/dst_<wavelet>_<FAM>/{values,labels,config_hash}` (hash
+  per set and family via `stat_config`), optional `--raw`, `params/*`, `mean_shear/*`, `meta/json` (timings incl.
+  `nonfinite_pixels`, GPU peak, device, code versions incl. somapy and jax). Restartable: families whose file and
+  hash already exist are skipped (`--rerun` forces).
+* `--data DATA_DIR` measures the observed samples of `make_data_maps.py` with the same configuration.
+* **i3PCF (EXPERIMENTAL, `--stats i3pcf`; does not run unless asked):** the historical estimator (run_i3pcf.py,
+  PixPoint 8.1.0) on the fixed pair geometry of each sample (`$I3PCF_PAIRS_DIR/<SAMPLE>_r<theta_Q>.h5`); DESY6/SGC/NGC:
+  footprint and pixel weights from the weighted catalogue; BFD: union of the N >= 3 pixels, weights = galaxy counts N
+  (`statistics.i3pcf.footprint`). Inputs `measure_mocks.i3pcf_inputs` (mean subtraction as the maps; non-finite pixels
+  get weight 0; same rejection threshold). GPU engine `I3PCFGPU`, CPU-side reference `i3pcf.I3PCF`. Pair files:
+  `make_i3pcf_pairs.py` (reproducible; `--compare` checks against existing files). Validation:
+  `tests/validate_i3pcf_e2e.py` (historical script vs wrapper vs GPU), `tests/validate_i3pcf_mocks.py`.
+
+```bash
+source slurm/env_gpu_nersc.sh      # NERSC; other sites: copy slurm/env_gpu_template.sh (build: slurm/build_gpu_env.sh)
+python measure_gpu.py SIM [SIM ...] [--sets DESY6 BFD SGC NGC] [--stats dst] [--families C01 C11] \
+    [--wavelet complex|real] [--refine 4] [--pad 8] [--prefetch 2] [--prep-threads 8] [--out DIR] [--worker I/N]
+MEASURE_ENV=slurm/env_gpu_nersc.sh sbatch -A m5099_g -C gpu -q regular -N 1 --gpus-per-node=4 -t 06:00:00 \
+    slurm/submit_measure_gpu.sh MANIFEST --stats dst
+```
+Environment, versions and the 40/80 GB memory budget: `slurm/GPU_ENVIRONMENT.md`. Tests: `tests/test_measure_gpu.py`
+(driver vs direct computation, restart, labels, hashes), `tests/test_i3pcf_gpu.py`, and the estimator validation in
+`tests/dst/` (README there).
+
+### Campaigns on several clusters: when may transferred mocks be deleted?
+
+Each cluster measures the statistics assigned to it (`campaigns/<site>_plan.json`; NERSC: `nersc_gpu_plan.json`, dST
+of the four samples; LADON: the CPU statistics).  `release_check.py PLAN SIM [SIM ...] --list released.txt` reports a
+simulation as releasable only when every assigned statistic of every task (IA model x baryon draw x rotation) exists
+with the current configuration hash and finite values, for both drivers of that cluster; it writes `release_<cpu|gpu>.json`
+next to the outputs and never deletes anything.  Delete transferred mocks only from its released list.
+
 ## Observed data (`make_data_maps.py`, `measure_data.py`; NERSC)
 
 1. `make_data_maps.py DATA_DIR [--compare-mock SIM]` writes `DATA_DIR/data_<SAMPLE>.npy` in the sparse mock format

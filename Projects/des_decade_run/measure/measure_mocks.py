@@ -221,6 +221,29 @@ class Fields:
         self.t[key] = self.t.get(key, 0.0) + time.time() - t0
         return time.time()
 
+    def shear_input(self, name):
+        """Full-sky e1, e2 (simulation or catalogue frame), the data-frame mask and the frame permutation of a shear
+        field: ss.sparse_shear_input per sample (non-finite stored pixels zeroed and masked, per-bin weighted mean
+        removed if maps.mean_subtraction); also the input step of measure_gpu.py."""
+        obs, b = parse_field(name)
+        o = [self.cfg['observables'][x] for x in obs]
+        m = self.m
+        if len({x['frame'] for x in o}) != 1:
+            raise ValueError(f'{name}: merged observables must share a frame')
+        e1 = e2 = mask = None
+        for x in obs:                                      # later surveys overwrite earlier ones (production merge)
+            d = self.mock.data(x)[b]
+            w = self.mean_weights(x, b, d, o[0]['frame']) if m.get('mean_subtraction') else None
+            e1, e2, mask, info = ss.sparse_shear_input(d, self.npix, w, e1, e2, mask, label=f'{name} ({x})',
+                                                       max_bad_frac=m.get('max_nonfinite_fraction', 1e-3))
+            if info['mean'] is not None:
+                self.means[f'{x}:{b}'] = info['mean']
+            if info['n_nonfinite']:
+                self.t['nonfinite_pixels'] = self.t.get('nonfinite_pixels', 0) + info['n_nonfinite']
+                log(f'{name} ({x}): {info["n_nonfinite"]} stored pixels with non-finite shear zeroed and masked')
+        src = self.frame(m['nside']) if o[0]['frame'] == 'simulation' else None
+        return e1, e2, (mask[src] if src is not None else mask), src
+
     def prepare(self, name):
         if name in self.ready:
             return
@@ -230,24 +253,7 @@ class Fields:
         if o[0]['kind'] == 'shear':
             if len({x['frame'] for x in o}) != 1:
                 raise ValueError(f'{name}: merged observables must share a frame')
-            e1, e2 = np.zeros(self.npix), np.zeros(self.npix)
-            mask = np.zeros(self.npix, bool)
-            for x in obs:                                  # later surveys overwrite earlier ones (production merge)
-                d = self.mock.data(x)[b]
-                bad = ~(np.isfinite(d['e1']) & np.isfinite(d['e2']))
-                if bad.any():                              # production zeroed them and dropped them from the mask
-                    raise ValueError(f'{name}: {bad.sum()} non-finite shear values in the stored pixels idx_ of {x}')
-                v1, v2 = d['e1'], d['e2']
-                if m.get('mean_subtraction'):              # per-bin weighted mean shear of this sample removed
-                    w = self.mean_weights(x, b, d, o[0]['frame'])
-                    mu = (np.sum(w*v1, dtype=np.float64)/np.sum(w), np.sum(w*v2, dtype=np.float64)/np.sum(w))
-                    v1, v2 = v1 - mu[0], v2 - mu[1]
-                    self.means[f'{x}:{b}'] = np.array(mu)
-                ss.sparse_to_map(d['idx_'], v1, self.npix, e1)
-                ss.sparse_to_map(d['idx_'], v2, self.npix, e2)
-                mask[d['idx_']] = True                     # valid pixels = stored idx_ (= production e2 != 0, checked)
-            src = self.frame(m['nside']) if o[0]['frame'] == 'simulation' else None
-            mask = mask[src] if src is not None else mask
+            e1, e2, mask, src = self.shear_input(name)
             t0 = self.clock('read', t0)
             E, alm = ss.ks_E_map(e1, e2, m['nside'], m['lmax'], m['lmin'], iter=m.get('ks_iter', 0))
             del e1, e2
@@ -406,10 +412,13 @@ def stat_config(cfg, set_name, names, stat):
                 out[k] = Path(str(v)).name
             elif k == 'pairs' and isinstance(v, dict):
                 out[k] = {o: Path(str(x)).name for o, x in v.items()}
+            elif k == 'footprint' and isinstance(v, dict):         # i3PCF footprint products by file name
+                out[k] = {o: {a: Path(str(x)).name for a, x in d.items()} for o, d in v.items()}
             else:
                 out[k] = v
         return out
     maps = dict(cfg['maps'])
+    maps.pop('max_nonfinite_fraction', None)          # a rejection threshold, not part of the map definition
     if maps.get('mean_subtraction'):                  # weight products by content
         ms = dict(maps['mean_subtraction'])
         ms['weights'] = {o: (w if w in ('uniform', 'n_source') else file_sha(resolve(w))) for o, w in ms['weights'].items()}
@@ -566,31 +575,74 @@ def run_task(mock, cfg, sets, stats, args, version):
 I3PCF_CACHE = {}
 
 
-def measure_i3pcf(mock, cfg, names):
-    """i3PCF of one shear set (all fields of one observable, data-frame footprint from the catalogue)."""
+def i3pcf_mean_subtraction(cfg):
+    """statistics.i3pcf.mean_subtraction (bool) if given, else whether maps.mean_subtraction is on (production)."""
+    v = cfg['statistics'].get('i3pcf', {}).get('mean_subtraction')
+    return bool(cfg['maps'].get('mean_subtraction')) if v is None else bool(v)
+
+
+def i3pcf_footprint(cfg, obs, nbins):
+    """(fp, W, pair-file pattern) of the i3PCF of a shear observable: the fixed data-frame footprint and pixel weights
+    of its pair geometry.  Weighted catalogues (DESY6, SGC, NGC; run_i3pcf.py): footprint = pixels with catalogue
+    weight, W = summed catalogue weights.  statistics.i3pcf.footprint[obs] = {'n3_mask': NPZ} (BFD, user decision
+    2026-12-08): footprint = union of the N >= 3 pixels (pix_<b>), W = galaxy counts N (n_gal_<b>), the weights of
+    the count estimator's catalogue-level mean.  Per realisation, stored pixels with non-finite shear get weight 0."""
     from LSS_forward_model import i3pcf
+    o, S = cfg['observables'][obs], cfg['statistics']['i3pcf']
+    if obs not in S.get('pairs', {}):
+        raise ValueError(f'i3pcf: no pair files configured for {obs} (statistics.i3pcf.pairs)')
+    spec = S.get('footprint', {}).get(obs)
+    if spec:
+        z = np.load(resolve(spec['n3_mask']))
+        pix = [z[f'pix_{b}'].astype(np.int64) for b in range(nbins)]
+        fp = np.unique(np.concatenate(pix))
+        W = np.zeros((nbins, fp.size), np.float32)
+        for b in range(nbins):
+            W[b, np.searchsorted(fp, pix[b])] = z[f'n_gal_{b}']
+    elif o.get('catalogue'):
+        cat = np.load(resolve(o['catalogue']), allow_pickle=True).item()
+        fp, W = i3pcf.footprint_weights(cat, nbins)
+    else:
+        raise ValueError(f'i3pcf: no footprint for {obs} (catalogue or statistics.i3pcf.footprint)')
+    return fp, W, str(resolve(S['pairs'][obs]))
+
+
+def i3pcf_inputs(mock, cfg, names):
+    """Inputs of the i3PCF of one shear set, shared by the CPU wrapper and the GPU driver: observable, sparse bins
+    (per-bin weighted mean removed if i3pcf_mean_subtraction; non-finite pixels keep weight 0 downstream), frame
+    permutation src (None: stored in the data frame) and the e2 mirror flag."""
     obs = {o for n in names for o in parse_field(n)[0]}
     if len(obs) != 1:
         raise ValueError('i3pcf: one shear observable per set')
     obs = obs.pop()
-    o, S = cfg['observables'][obs], cfg['statistics']['i3pcf']
-    if obs not in I3PCF_CACHE:
-        cat = np.load(resolve(o['catalogue']), allow_pickle=True).item()
-        fp, W = i3pcf.footprint_weights(cat, len(names))
-        I3PCF_CACHE[obs] = (fp, W, i3pcf.I3PCF(fp, len(names), pairs=str(resolve(S['pairs'][obs])) if obs in S.get('pairs', {}) else None))
-    fp, W, measure = I3PCF_CACHE[obs]
+    o = cfg['observables'][obs]
     d = mock.data(obs)
     bins = [d[parse_field(n)[1]] for n in names]
-    if cfg['maps'].get('mean_subtraction'):           # same per-bin mean removal as the mass maps
+    lim = cfg['maps'].get('max_nonfinite_fraction', 1e-3)
+    for n, x in zip(names, bins):                     # same rejection rule as the mass maps (sparse_shear_input)
+        bad = int(np.sum(~(np.isfinite(x['e1']) & np.isfinite(x['e2']))))
+        if bad > lim * x['idx_'].size:
+            raise ValueError(f'{n}: {bad} of {x["idx_"].size} stored pixels have non-finite shear (> {lim:g})')
+    if i3pcf_mean_subtraction(cfg):                   # same per-bin weighted mean removal as the mass maps
         F = Fields(mock, cfg, '.', {})
         bins = [dict(x) for x in bins]
         for n, x in zip(names, bins):
-            w = F.mean_weights(obs, parse_field(n)[1], x, o['frame'])
-            for k in ('e1', 'e2'):
-                x[k] = x[k] - np.sum(w*x[k], dtype=np.float64)/np.sum(w)
+            mu = ss.weighted_mean_shear(x['e1'], x['e2'], F.mean_weights(obs, parse_field(n)[1], x, o['frame']))
+            x['e1'], x['e2'] = x['e1'] - mu[0], x['e2'] - mu[1]     # non-finite pixels stay non-finite: weight 0
     sim_frame = o['frame'] == 'simulation'
     src = ss.frame_pixels(1024, mock.r) if sim_frame and mock.r else None
-    g, w = i3pcf.footprint_shear(bins, fp, W, src=src, mirror=sim_frame and ss.MIRROR[mock.r])
+    return obs, bins, src, bool(sim_frame and ss.MIRROR[mock.r])
+
+
+def measure_i3pcf(mock, cfg, names):
+    """i3PCF of one shear set with the CPU-side wrapper i3pcf.I3PCF (pixpoint kernels; the historical estimator)."""
+    from LSS_forward_model import i3pcf
+    obs, bins, src, mirror = i3pcf_inputs(mock, cfg, names)
+    if obs not in I3PCF_CACHE:
+        fp, W, pairs = i3pcf_footprint(cfg, obs, len(names))
+        I3PCF_CACHE[obs] = (fp, W, i3pcf.I3PCF(fp, len(names), pairs=pairs))
+    fp, W, measure = I3PCF_CACHE[obs]
+    g, w = i3pcf.footprint_shear(bins, fp, W, src=src, mirror=mirror)
     v = measure(g, w)
     return v, np.array([f'i3pcf|{obs}|{i}' for i in range(v.size)])
 

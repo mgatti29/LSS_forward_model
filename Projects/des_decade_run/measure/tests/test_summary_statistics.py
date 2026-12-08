@@ -13,6 +13,9 @@ otherwise they are skipped and independent checks (brute-force extrema, direct m
 6. moments: equal to the production compute_moments on the same maps.
 7. extrema edges: equal_width_edges == production choose_equal_width_range_fast; pooled edges from accumulated
    fine histograms == pooled edges from all values.
+8. sparse_shear_input (input step of the CPU and GPU drivers): finite inputs == the previous construction bit for bit
+   (sparse_to_map, mask = idx_, weighted mean); non-finite stored pixels zeroed and masked (= the historical
+   NaN -> 0, mask e != 0 convention), excluded from the mean; too many non-finite pixels raise.
 """
 import sys
 import types
@@ -185,6 +188,33 @@ def main():
               f'max rel {np.max(np.abs(n2/m2 - 1)):.2e} {np.max(np.abs(n3/m3 - 1)):.2e}')
     else:
         skip('moments == production compute_moments', f'(no production scripts in {RR2})')
+    # 8. shared input step
+    rng = np.random.default_rng(8)
+    npix8 = hp.nside2npix(64)
+    idx = np.sort(rng.choice(npix8, 5000, replace=False))
+    d = dict(idx_=idx, e1=rng.normal(0, .3, idx.size), e2=rng.normal(0, .3, idx.size))
+    w = rng.uniform(.5, 2, idx.size)
+    e1, e2, mk, info = ss.sparse_shear_input(d, npix8, w)
+    mu = (np.sum(w*d['e1'], dtype=np.float64)/np.sum(w), np.sum(w*d['e2'], dtype=np.float64)/np.sum(w))
+    ref1, ref2 = ss.sparse_to_map(idx, d['e1'] - mu[0], npix8), ss.sparse_to_map(idx, d['e2'] - mu[1], npix8)
+    check('sparse_shear_input == sparse_to_map + idx_ mask + weighted mean (finite)',
+          np.array_equal(e1, ref1) and np.array_equal(e2, ref2) and np.array_equal(np.flatnonzero(mk), idx)
+          and info['n_nonfinite'] == 0 and np.array_equal(info['mean'], mu))
+    bad = rng.choice(idx.size, 4, replace=False)
+    d['e1'][bad[:2]], d['e2'][bad[2:]] = np.nan, np.inf
+    e1, e2, mk, info = ss.sparse_shear_input(d, npix8, w)
+    good = np.ones(idx.size, bool)
+    good[bad] = False
+    mu = (np.sum(w[good]*d['e1'][good])/np.sum(w[good]), np.sum(w[good]*d['e2'][good])/np.sum(w[good]))
+    hist = ss.sparse_to_map(idx[good], d['e2'][good] - mu[1], npix8) != 0      # historical: NaN -> 0, mask e2 != 0
+    check('non-finite stored pixels zeroed, masked (= historical convention) and excluded from the mean',
+          info['n_nonfinite'] == 4 and np.array_equal(mk, hist) and np.all(e1[idx[bad]] == 0) and np.all(e2[idx[bad]] == 0)
+          and np.allclose(info['mean'], mu, rtol=1e-14, atol=0))
+    try:
+        ss.sparse_shear_input(d, npix8, w, max_bad_frac=1e-4)
+        check('more non-finite pixels than max_bad_frac raise', False)
+    except ValueError:
+        check('more non-finite pixels than max_bad_frac raise', True)
     print(f'{sum(OK)}/{len(OK)} passed, {len(SKIPPED)} skipped (production comparisons need LFM_RR2_DIR)')
     sys.exit(0 if all(OK) else 1)
 

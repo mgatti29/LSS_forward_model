@@ -7,7 +7,8 @@ healpy only) can be used without the forward-model stack (CCL, CAMB, GLASS, Bary
 import importlib
 
 _SUBMODULES = ('cosmology', 'halos', 'lensing', 'maps', 'tsz', 'theory', 'PKDGRAV_and_postprocessing_utilities',
-               'bfd_utils', 'coshirex', 'halo_ia', 'halo_inputs', 'source_clustering', 'summary_statistics', 'i3pcf')
+               'bfd_utils', 'coshirex', 'halo_ia', 'halo_inputs', 'source_clustering', 'summary_statistics', 'i3pcf',
+               'summary_statistics_gpu')
 __all__ = list(_SUBMODULES)
 
 
