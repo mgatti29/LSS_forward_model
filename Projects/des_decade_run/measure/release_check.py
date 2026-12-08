@@ -47,13 +47,26 @@ def expected(cfg, part, kind):
             if 'dst' in part['stats']:
                 for f in s['families']:
                     out.append((st, f'dst_{s["wavelet"]}_{f}', mg.family_hash(cfg, st, names, f, s)))
-            if 'i3pcf' in part['stats']:
-                out.append((st, 'i3pcf', mm.sha(json.dumps(mm.stat_config(cfg, st, names, 'i3pcf'), sort_keys=True))))
+            if 'i3pcf' in part['stats']:                 # GPU i3PCF: one entry per aperture scale, own file
+                from LSS_forward_model.i3pcf import SCALES
+                out += [(st, f'i3pcf_{t}', mg.i3pcf_scale_hash(cfg, st, names, t)) for t in SCALES]
     return out
 
 
 def check_task(mock, part, items, kind):
-    path = mm.output_path(mock, mm.resolve(part['out']), 'stats' if kind == 'cpu' else 'stats_gpu')
+    if kind == 'gpu':                                 # dST in stats_gpu_*, i3PCF in stats_gpu_i3pcf_<SET>_*
+        out = []
+        base = mm.resolve(part['out'])
+        dst = [x for x in items if not x[1].startswith('i3pcf_')]
+        if dst:
+            out += _check_file(mm.output_path(mock, base, 'stats_gpu'), dst)
+        for st in sorted({x[0] for x in items if x[1].startswith('i3pcf_')}):     # one i3PCF file per sample
+            out += _check_file(mg.i3pcf_path(mock, base, st), [x for x in items if x[0] == st and x[1].startswith('i3pcf_')])
+        return out
+    return _check_file(mm.output_path(mock, mm.resolve(part['out']), 'stats'), items)
+
+
+def _check_file(path, items):
     if not path.exists():
         return [f'{path.name}: missing']
     problems = []

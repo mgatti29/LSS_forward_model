@@ -404,7 +404,7 @@ def stat_config(cfg, set_name, names, stat):
     def portable(d):
         out = {}
         for k, v in d.items():
-            if k == 'default' or k in ('peak_edges', 'pdf_norm'):      # 'default': selection only; products: content
+            if k in ('default', 'gpu_scale_groups') or k in ('peak_edges', 'pdf_norm'):   # layout only; products: content
                 continue
             if k == 'mask' and v:
                 out[k] = file_sha(resolve(v))

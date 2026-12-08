@@ -154,7 +154,7 @@ Site independent; everything site specific is in one environment file passed as 
 One persistent process per GPU measures the GPU statistics of a task list; the CPU statistics stay in
 `measure_mocks.py`. Code: `LSS_forward_model/summary_statistics_gpu.py` (part 1: directional spherical scattering
 transform with genuine tomographic crosses, built on somapy, definition in `tests/dst/ESTIMATOR_SPEC.md`; part 2: the
-i3PCF, EXPERIMENTAL). `--stats dst` (production) and `--stats i3pcf` run independently or together.
+i3PCF). `--stats dst`, `--stats i3pcf` or `--stats dst i3pcf` (production plan): the two run independently or together.
 
 * **Production `dst` configuration (frozen 2026-12-08, `DST_DEFAULT`; overridable under `statistics.dst` or on the
   command line):** complex directional wavelets (orders 0, +-1, +-2, +-3), modulus on a 4x refined grid (`refine 4`),
@@ -179,7 +179,7 @@ i3PCF, EXPERIMENTAL). `--stats dst` (production) and `--stats i3pcf` run indepen
   `nonfinite_pixels`, GPU peak, device, code versions incl. somapy and jax). Restartable: families whose file and
   hash already exist are skipped (`--rerun` forces).
 * `--data DATA_DIR` measures the observed samples of `make_data_maps.py` with the same configuration.
-* **i3PCF (EXPERIMENTAL, `--stats i3pcf`; does not run unless asked):** the historical estimator (run_i3pcf.py,
+* **i3PCF (production since 2026-12-08, `--stats i3pcf`):** the historical estimator (run_i3pcf.py,
   PixPoint 8.1.0) on the fixed pair geometry of each sample (`$I3PCF_PAIRS_DIR/<SAMPLE>_r<theta_Q>.h5`); DESY6/SGC/NGC:
   footprint and pixel weights from the weighted catalogue; BFD: union of the N >= 3 pixels, weights = galaxy counts N
   (`statistics.i3pcf.footprint`). Inputs `measure_mocks.i3pcf_inputs` (mean subtraction as the maps; non-finite pixels
@@ -191,20 +191,42 @@ i3PCF, EXPERIMENTAL). `--stats dst` (production) and `--stats i3pcf` run indepen
   (`summary_statistics.bandlimit_sparse`): footprint mask, pixel weights, apertures, separation bins and triplets are
   unchanged; the merged and NSIDE-512 maps are formed from the band-limited bins with the historical weights.
   Filtering in the stored (simulation) frame equals filtering in the data frame (the frame permutation and e2 mirror
-  commute with it, tested). `measure_gpu.py` reuses the E/B analysis of the dST mass maps when a set measures both
-  (bit-identical; +3.4 s CPU per set in the prefetch workers). `bandlimit: null` (or no key) = the historical
+  commute with it, tested). `i3pcf_inputs` can reuse the E/B analysis of the dST mass maps
+  (bit-identical) when called with `EB=`; the production GPU phase recomputes it (~3 s CPU per set, hidden by the prefetch workers). `bandlimit: null` (or no key) = the historical
   unfiltered estimator, kept for regression tests; the setting is part of the configuration hash.
   GPU engine `I3PCFGPU`, CPU-side reference `i3pcf.I3PCF`. Pair files:
   `make_i3pcf_pairs.py` (reproducible; `--compare` checks against existing files). Validation:
   `tests/validate_i3pcf_e2e.py` (historical script vs wrapper vs GPU, unfiltered), `tests/validate_i3pcf_mocks.py`,
   `tests/compare_i3pcf_bandlimit.py` (band-limited vs unfiltered in units of the mock scatter).
+* **i3PCF on 40 GB A100s (production layout, 2026-12-08):** the i3PCF phase runs after the dST in a fresh
+  subprocess (JAX keeps its device memory for the life of a process; the two statistics never share the GPU). Work is
+  dealt by sample: GPU i of n measures `sets[i::n]` for every task, so each pair geometry is loaded once per job and
+  reused for all realisations. Aperture scales are measured in groups that fit in 40 GB
+  (`statistics.i3pcf.gpu_scale_groups`: {50', 110'} and {70', 30'}; NGC {50'}, {70', 110'}, {30'}; layout only, not
+  hashed; `--i3pcf-scales` restricts). Peak GPU memory per scale (nvidia-smi, GB) DESY6/BFD/SGC/NGC: 70' 11.5/11.8/8.8/15.4,
+  50' 24.2/25.0/18.8/32.5, 30' 16.8/22.7/13.4/22.5, 110' 8.5/8.9/5.8/11.6. Loading a geometry peaks at 50-91 GB of host
+  RAM (NGC 50' = 91 GB), so loads on one node are serialised by a file lock (`/tmp/lfm_i3pcf_geometry.lock`,
+  `I3PCF_LOCK_DIR`) and the CuPy pinned pool is released after each load: a whole node is needed (Perlmutter
+  `regular`; the `shared` QOS with 32 cores = 57 GB runs out of host memory). Output per task and sample
+  `stats_gpu_i3pcf_<set>_<model>_b<b>_r<r>.npz`: `<set>/i3pcf_<theta>/{values,labels,config_hash}` (hash per scale),
+  218 features in the order 70', 50', 30', 110' (`measure_gpu.i3pcf_vector`). Benchmark (full 4 x A100-40GB node,
+  16 tasks of run050, `--stats dst i3pcf`): 0 failures, GPU peak 35.2 GB, host peak 176 GB, geometry loads 70-120 s,
+  ~0.25 s GPU per realisation and scale group, ~6 s CPU preparation per realisation (band limit included; prefetched);
+  per sample i3PCF phase 480-750 s for 16 realisations including loads. Validation: per-group results bitwise equal
+  to all scales at once (DESY6, BFD; 16 realisations), dST unchanged (5e-20), 218 finite features for all four
+  samples, and the CPU reference (`i3pcf.I3PCF`) vs GPU driver for the four samples (`/pscratch/sd/m/mgatti/i3pcf_gpu/node40/`).
+  Pair files must be **copied** (`$I3PCF_PAIRS_DIR`), not rebuilt: rebuilding with PixPoint 8.1.0 and the same
+  settings selects different patch centres than the historical DESY6/SGC/NGC files (e.g. SGC 110': 4723 vs 3940
+  patches), which changes the estimator; BFD files are 8.1.0 builds. The CPU i3PCF (`i3pcf.I3PCF`, 138-203 GB per
+  sample, ~50 s per realisation at 8 threads) is kept as the validation reference only.
 
 ```bash
 source slurm/env_gpu_nersc.sh      # NERSC; other sites: copy slurm/env_gpu_template.sh (build: slurm/build_gpu_env.sh)
 python measure_gpu.py SIM [SIM ...] [--sets DESY6 BFD SGC NGC] [--stats dst] [--families C01 C11] \
-    [--wavelet complex|real] [--refine 4] [--pad 8] [--prefetch 2] [--prep-threads 8] [--out DIR] [--worker I/N]
-MEASURE_ENV=slurm/env_gpu_nersc.sh sbatch -A m5099_g -C gpu -q regular -N 1 --gpus-per-node=4 -t 06:00:00 \
-    slurm/submit_measure_gpu.sh MANIFEST --stats dst
+    [--wavelet complex|real] [--refine 4] [--pad 8] [--prefetch 2] [--prep-threads 8] [--out DIR] [--worker I/N] \
+    [--stats dst i3pcf] [--i3pcf-scales 50 110]
+MEASURE_ENV=slurm/env_gpu_nersc.sh sbatch -A m5099_g -C "gpu&hbm40g" -q regular -N 1 --gpus-per-node=4 -t 06:00:00 \
+    slurm/submit_measure_gpu.sh MANIFEST --stats dst i3pcf
 ```
 Environment, versions and the 40/80 GB memory budget: `slurm/GPU_ENVIRONMENT.md`. Tests: `tests/test_measure_gpu.py`
 (driver vs direct computation, restart, labels, hashes), `tests/test_i3pcf_gpu.py`, and the estimator validation in

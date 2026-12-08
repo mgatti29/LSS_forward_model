@@ -11,7 +11,7 @@ Tested stack (NERSC Perlmutter A100-SXM4-40GB and 80GB, CUDA 12.9, 2026-12-07):
 | pixell | `jax` branch of github.com/msyriac/pixell (08d4a4d) | JAX front end of the ducc SHTs (`curvedsky._jax_sht`) |
 | somapy | github.com/meganzyf/spherical_st_des (4774821), path in `SPHERICAL_ST_REPO` | s2wav filters, per-scale geometries, quadrature weights |
 | h5py | any | historical `.h5` mocks (validation only) |
-| cupy-cuda12x, PixPoint 8.1.0 (+ tqdm) | tag v8.1.0 of github.com/D-Gebauer/PixPoint, installed with `--ignore-requires-python` (declares >= 3.12; compiles and runs on 3.11, its test suite: see below) | `--stats i3pcf` only (EXPERIMENTAL; pair files of PixPoint 8.1.0 format, `make_i3pcf_pairs.py`) |
+| cupy-cuda12x, PixPoint 8.1.0 (+ tqdm) | tag v8.1.0 of github.com/D-Gebauer/PixPoint, installed with `--ignore-requires-python` (declares >= 3.12; compiles and runs on 3.11, its test suite: see below) | `--stats i3pcf` only (pair files of PixPoint 8.1.0 format, copied to `$I3PCF_PAIRS_DIR`, not rebuilt) |
 
 `DUCC0_CUDA_ARCH` is the GPU compute capability without the dot (80 = A100, 90 = H100). Build recipe (pinned sources,
 any cluster): `build_gpu_env.sh` in this directory (`ENV=... SRC=... CUDA_ARCH=80 bash build_gpu_env.sh`).  NERSC: the
@@ -38,5 +38,10 @@ Memory (A100-40GB, row-cut geometries, 4 bins, lmax 2047, six scales, five direc
 `/pscratch/sd/m/mgatti/st_bench/driver_pad8/`); without padding 31.3 GB. Full-sphere geometries (`cut: false`) and
 refine 8 need an 80 GB GPU (JAX 22.6 / 23.6 GiB for one set).
 
-PixPoint 8.1.0 on Python 3.11: its own test suite (`pytest tests`, run from the v8.1.0 checkout) is part of the
-i3PCF validation job; the i3PCF stays EXPERIMENTAL until that and the end-to-end comparison pass.
+i3PCF (A100-40GB): runs after the dST in a fresh subprocess (JAX holds its device memory until the process ends);
+aperture scales in groups (`statistics.i3pcf.gpu_scale_groups`), peak 32.5 GB (NGC 50' alone), 35.2 GB for the
+whole `--stats dst i3pcf` job (2026-12-08, `/pscratch/sd/m/mgatti/i3pcf_gpu/node40/`). Host memory: loading one pair
+geometry needs 50-91 GB of RAM, loads on a node are serialised by a file lock and the CuPy pinned pool is freed
+afterwards; peak 176 GB on a 4-GPU Perlmutter node (256 GB). Use whole nodes; with fewer GPUs per node (CESGA, 2 x
+A100, `--mem=240G`) the same lock applies. PixPoint 8.1.0 test-suite collection on Python 3.11 has import errors
+(not investigated); the estimator itself is validated end to end (`tests/validate_i3pcf_*.py`, CPU reference).

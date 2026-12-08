@@ -31,7 +31,7 @@ sys.path.insert(0, str(LFM))
 from LSS_forward_model import i3pcf, summary_statistics as ss   # noqa: E402
 
 CATALOGUE = {'DESY6': 'DESY6', 'NGC': 'DECADE_NGC', 'SGC': 'DECADE_SGC'}
-HIST = LFM / 'Projects/RR2/run_i3pcf.py'
+HIST = Path(os.environ.get('I3PCF_HISTORICAL_SCRIPT', LFM / 'Projects/RR2/run_i3pcf.py'))   # historical production script
 
 
 def load_bins(path):

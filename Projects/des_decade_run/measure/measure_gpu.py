@@ -16,10 +16,15 @@ A task is one mock (simulation, IA model, baryon draw b, rotation r) or the obse
   3. dST: the data-frame E-mode alm (zero padded to statistics.dst.lmax) of the bins, one cached estimator per
      (sample, mask, settings), mask = intersection of the stored pixels of the set's fields (data frame);
      families P00 S1 D01 D11 C01 C11 orientation- (and parity-) averaged (statistics.dst.level), optional raw;
-  4. i3pcf (EXPERIMENTAL, --stats i3pcf): inputs of measure_mocks.i3pcf_inputs prepared in the prefetch workers,
-     band-limited (statistics.i3pcf.bandlimit: E and B kept for 50 <= l <= 2000, resynthesised and read back on the
-     stored pixels) reusing the E/B analysis of step 2 when the set also measures the dST; measured on the GPU by
-     summary_statistics_gpu.I3PCFGPU (pixpoint 8.1.0, fixed pair files).
+  4. i3pcf (--stats i3pcf; runs after the dST phase, never in GPU memory together with it): per sample and per
+     group of aperture scales (statistics.i3pcf.gpu_scale_groups, sized for A100-40GB), the pair geometry is loaded
+     once (summary_statistics_gpu.I3PCFGPU) and reused for every task of this worker; inputs from
+     measure_mocks.i3pcf_inputs (band limit 50 <= l <= 2000 on E and B, weights, frames; the same for mocks and
+     data) prepared by the prefetch workers.  Work is dealt by sample, not by task: worker i/n measures the sets
+     sets[i::n] for ALL tasks of the job (four GPUs = one sample each, so each geometry is loaded once per node).
+     Output stats_gpu_i3pcf_<SET>_{model}_b{b}_r{r}.npz, one file per sample (written by one process only; dST and
+     i3PCF jobs can run independently): <set>/i3pcf_<theta_Q>/{values, labels, config_hash}, one hash per scale
+     (restartable per scale); i3pcf_vector() assembles the 218-feature historical vector (70, 50, 30, 110').
 Output: stats_gpu_{model}_b{b}_r{r}.npz next to the CPU stats file (or --out/<sim_id>/), entries
 <set>/dst_<wavelet>_<FAM>/{values, labels, config_hash} (one hash per family: families are independent and
 restartable), <set>/i3pcf/..., params/*, mean_shear/*, meta/json (timings, GPU, code version).  Existing entries
@@ -35,6 +40,7 @@ import copy
 import json
 import os
 import signal
+import subprocess
 import sys
 import time
 import traceback
@@ -53,6 +59,7 @@ import measure_mocks as mm  # noqa: E402
 from LSS_forward_model import summary_statistics as ss  # noqa: E402
 
 GPU_STATS = ('dst', 'i3pcf')
+I3PCF_FILE = 'stats_gpu_i3pcf'
 DST_DEFAULT = dict(wavelet='complex', refine=4, cut=True, pad=8.0, lmax=2047, J_min=6, level='iso_parity',
                    families=['P00', 'S1', 'D01', 'D11', 'C01', 'C11'], mask_rule='intersection')
 
@@ -119,15 +126,14 @@ def pad_alm(alm, lmax_in, lmax_out):
     return out
 
 
-def mass_map_alms(mock, cfg, names, timings, keep_EB=False):
+def mass_map_alms(mock, cfg, names, timings):
     """Data-frame E alm (n_fields, nalm(lmax of maps)), data-frame masks and removed mean shears of the fields of one
     set: the input step of the CPU driver (measure_mocks.Fields.shear_input: non-finite stored pixels zeroed and
-    masked, per-bin weighted mean removed), then its mass map in harmonic space.  keep_EB: also return the
-    stored-frame (E, B) shear alm of every field (reused by the band-limited i3PCF input, i3pcf_prepare)."""
+    masked, per-bin weighted mean removed), then its mass map in harmonic space."""
     m = cfg['maps']
     F = mm.Fields(mock, cfg, '.', {})
     F.src = _FRAME                                  # frame permutations cached per prefetch worker
-    alms, masks, means, EBs = [], [], {}, []
+    alms, masks, means = [], [], {}
     for name in names:
         obs, b = mm.parse_field(name)
         if len(obs) != 1 or cfg['observables'][obs[0]]['kind'] != 'shear':
@@ -142,56 +148,201 @@ def mass_map_alms(mock, cfg, names, timings, keep_EB=False):
         # data frame exactly (to_data_frame's iter-3 re-analysis of the permuted map agrees to ~1e-7)
         if m.get('ks_iter', 0) != 0:
             raise ValueError('the GPU driver implements the single-pass KS (maps.ks_iter = 0)')
-        EB = ss.shear_EB_alm(e1, e2, m['lmax'])
-        alm = ss.data_frame_alm(ss.ks_E_alm(e1, e2, m['lmax'], m['lmin'], EB=EB), m['lmax'], rot)
-        if keep_EB:
-            EBs.append(EB)
+        alm = ss.data_frame_alm(ss.ks_E_alm(e1, e2, m['lmax'], m['lmin']), m['lmax'], rot)
         timings['mass_map'] = timings.get('mass_map', 0.0) + time.time() - t0
         alms.append(alm)
         masks.append(np.packbits(mask))
     means.update(F.means)
     if F.t.get('nonfinite_pixels'):
         timings['nonfinite_pixels'] = timings.get('nonfinite_pixels', 0) + F.t['nonfinite_pixels']
-    return (np.array(alms), masks, means) + ((EBs,) if keep_EB else ())
-
-
-def i3pcf_shares_EB(cfg):
-    """The band-limited i3PCF input can reuse the mass maps' E/B analysis: same input map (same mean removal) and
-    an alm lmax covering the band."""
-    band = mm.i3pcf_bandlimit(cfg)
-    return bool(band) and mm.i3pcf_mean_subtraction(cfg) == bool(cfg['maps'].get('mean_subtraction')) \
-        and cfg['maps']['lmax'] >= band[1] and cfg['maps'].get('ks_iter', 0) == 0
-
-
-def i3pcf_prepare(mock, cfg, names, timings, EB=None):
-    """i3PCF inputs of one set in a prefetch worker (measure_mocks.i3pcf_inputs, incl. the band limit): observable,
-    bins reduced to {idx_, e1, e2}, rotation of the stored frame (None: data frame) and mirror flag."""
-    t0 = time.time()
-    obs, bins, src, mirror = mm.i3pcf_inputs(mock, cfg, names, EB=EB, frames=_FRAME)
-    timings['i3pcf_prepare'] = timings.get('i3pcf_prepare', 0.0) + time.time() - t0
-    bins = [{k: np.asarray(x[k]) for k in ('idx_', 'e1', 'e2')} for x in bins]
-    return obs, bins, (mock.r if src is not None else None), mirror
+    return np.array(alms), masks, means
 
 
 _FRAME = {}   # pixel permutations of the rotations, per prefetch worker
-_I3PCF = {}   # summary_statistics_gpu.I3PCFGPU per shear observable (device-resident footprint and pairs)
 
 
-def measure_i3pcf_gpu(mock, cfg, names, prepared=None):
-    """i3PCF (EXPERIMENTAL) of one shear set with summary_statistics_gpu.I3PCFGPU: the inputs of the CPU wrapper
-    (measure_mocks.i3pcf_inputs: mean subtraction, frames), footprint, weights and pair files of
-    measure_mocks.i3pcf_footprint; validated against i3pcf.I3PCF by tests/test_i3pcf_gpu.py."""
+def i3pcf_scale_hash(cfg, st, names, theta):
+    """Configuration hash of one aperture scale of the i3PCF of a set (measure_mocks.stat_config + the scale)."""
+    c = mm.stat_config(cfg, st, names, 'i3pcf')
+    c['scale'] = int(theta)
+    return mm.sha(json.dumps(c, sort_keys=True))
+
+
+def i3pcf_groups(cfg, obs, scales=None):
+    """Groups of aperture scales measured together on one GPU (statistics.i3pcf.gpu_scale_groups[obs] or
+    ['default']; else one scale per group), restricted to `scales`; execution layout only, not hashed."""
+    from LSS_forward_model.i3pcf import SCALES
+    want = [t for t in SCALES if scales is None or t in scales]
+    g = cfg['statistics'].get('i3pcf', {}).get('gpu_scale_groups', {})
+    groups = g.get(obs, g.get('default')) or [[t] for t in SCALES]
+    out = [[t for t in grp if t in want] for grp in groups]
+    missing = [t for t in want if not any(t in grp for grp in out)]
+    return [grp for grp in out if grp] + [[t] for t in missing]
+
+
+def i3pcf_vector(entries, st):
+    """The historical 218-feature i3PCF vector of a set (scales 70, 50, 30, 110') from the per-scale entries."""
+    from LSS_forward_model.i3pcf import SCALES
+    return np.concatenate([entries[f'{st}/i3pcf_{t}/values'] for t in SCALES])
+
+
+def i3pcf_prepare_task(task, cfg, st):
+    """Prefetch worker: i3PCF inputs of one set of one task (measure_mocks.i3pcf_inputs incl. the band limit),
+    bins reduced to {idx_, e1, e2}, rotation of the stored frame (None: data frame), mirror flag, parameters."""
+    t0 = time.time()
+    mock = mm.Mock(*task, cfg)
+    names = cfg['sets'][st]['fields']
+    obs, bins, src, mirror = mm.i3pcf_inputs(mock, cfg, names, frames=_FRAME)
+    bins = [{k: np.asarray(x[k]) for k in ('idx_', 'e1', 'e2')} for x in bins]
+    params = mm.param_entries(mock.params([obs]))
+    return (obs, bins, (mock.r if src is not None else None), mirror), params, time.time() - t0
+
+
+def _i3pcf_free():
+    """Release the device pool and the host memory of a geometry: pixpoint uploads the pairs through CuPy's pinned
+    host pool, which otherwise keeps ~30 GB per loaded group (measured: 40 -> 9.5 GB host after freeing)."""
+    import ctypes
+    import gc
+    import cupy as cp
+    gc.collect()
+    cp.get_default_memory_pool().free_all_blocks()
+    cp.get_default_pinned_memory_pool().free_all_blocks()
+    try:
+        ctypes.CDLL('libc.so.6').malloc_trim(0)
+    except OSError:
+        pass
+
+
+class _NodeLock:
+    """Node-local exclusive lock (flock on /tmp): one GPU process at a time stages a pair geometry in host memory
+    (peak 50-90 GB per group on the host, 256 GB per Perlmutter GPU node shared by four processes)."""
+
+    def __init__(self, name='lfm_i3pcf_geometry.lock'):
+        self.path = Path(os.environ.get('I3PCF_LOCK_DIR', '/tmp')) / name
+
+    def __enter__(self):
+        import fcntl
+        self.f = open(self.path, 'a')
+        t = time.time()
+        fcntl.flock(self.f, fcntl.LOCK_EX)
+        self.waited = time.time() - t
+        return self
+
+    def __exit__(self, *exc):
+        import fcntl
+        fcntl.flock(self.f, fcntl.LOCK_UN)
+        self.f.close()
+
+
+def _host_GB():
+    return int([x for x in open('/proc/self/status') if x.startswith('VmRSS')][0].split()[1]) / 1e6
+
+
+def _gpu_used_GB():
+    try:
+        dev = os.environ.get('CUDA_VISIBLE_DEVICES', '0').split(',')[0]
+        return int(subprocess.check_output(['nvidia-smi', '--query-gpu=memory.used', '--format=csv,noheader,nounits',
+                                            '-i', dev]).split()[0]) / 1024
+    except Exception:
+        return float('nan')
+
+
+def i3pcf_path(mock, out, st):
+    return mm.output_path(mock, out, f'{I3PCF_FILE}_{st}')
+
+
+def run_i3pcf(tasks, sets, cfg, args, version, pool):
+    """i3PCF phase: per set and scale group, load the pair geometry once and measure every task of this worker that
+    misses one of those scales.  Returns (done, failed) counts of (task, set, group) measurements."""
+    import cupy as cp
     from LSS_forward_model import summary_statistics_gpu as G
-    obs, bins, rot, mirror = prepared if prepared is not None else i3pcf_prepare(mock, cfg, names, {})
-    if obs not in _I3PCF:
-        fp, W, pairs = mm.i3pcf_footprint(cfg, obs, len(names))
-        _I3PCF[obs] = G.I3PCFGPU(fp, W, pairs=pairs)
-    key = ('sim', rot) if rot is not None else 'data'
-    src = None
-    if rot is not None and key not in _I3PCF[obs].maps._lut:      # frame permutation only to build the lookup
-        src = ss.frame_pixels(1024, rot)
-    v = _I3PCF[obs](bins, key=key, src=src, mirror=mirror)
-    return v, np.array([f'i3pcf|{obs}|{i}' for i in range(v.size)])
+    from LSS_forward_model.i3pcf import SCALES
+    nf = G.n_features(4)
+    done = failed = 0
+    for st in sets:
+        names = cfg['sets'][st]['fields']
+        obs = {o for n in names for o in mm.parse_field(n)[0]}
+        if len(obs) != 1:
+            raise ValueError(f'i3pcf: set {st} is not a single shear sample')
+        obs = obs.pop()
+        nf = G.n_features(len(names))
+        hashes = {t: i3pcf_scale_hash(cfg, st, names, t) for t in SCALES}
+        geometry = None
+        for group in i3pcf_groups(cfg, obs, args.i3pcf_scales):
+            todo = []
+            for task in tasks:
+                mock = mm.Mock(*task, cfg)
+                ent = mm.read_existing(i3pcf_path(mock, args.out, st))
+                need = []
+                for t in group:
+                    old = ent.get(f'{st}/i3pcf_{t}/config_hash')
+                    if old is not None and str(old) != hashes[t] and not args.rerun:
+                        raise RuntimeError(f'{mock.sim_id} {st}/i3pcf_{t} measured with another configuration '
+                                           f'(--rerun or another --out)')
+                    if old is None or args.rerun:
+                        need.append(t)
+                if need:
+                    todo.append((task, need))
+            if not todo:
+                mm.log(f'i3pcf {st} {group}: complete')
+                continue
+            if geometry is None:
+                geometry = mm.i3pcf_footprint(cfg, obs, len(names))
+            fp, W, pairs = geometry
+            with _NodeLock() as lock:                     # one host-memory peak per node at a time
+                t0 = time.time()
+                est = G.I3PCFGPU(fp, W, pairs=pairs, scales=group)
+                cp.cuda.Device().synchronize()
+                _i3pcf_free()
+                t_load = time.time() - t0
+            mm.log(f'i3pcf {st} scales {group}: geometry loaded in {t_load:.0f} s (waited {lock.waited:.0f} s), '
+                   f'GPU {_gpu_used_GB():.1f} GB, host {_host_GB():.1f} GB, {len(todo)} tasks')
+            order = [t for t in SCALES if t in group]          # I3PCFGPU returns the scales in SCALES order
+            queue, k = [], 0
+            while k < len(todo) or queue:
+                while k < len(todo) and len(queue) < max(args.prefetch, 1) + 1:
+                    queue.append((todo[k], pool.submit(i3pcf_prepare_task, todo[k][0], cfg, st)))
+                    k += 1
+                (task, need), fut = queue.pop(0)
+                mock = mm.Mock(*task, cfg)
+                try:
+                    (o, bins, rot, mirror), params, t_prep = fut.result()
+                    key = ('sim', rot) if rot is not None else 'data'
+                    src = ss.frame_pixels(1024, rot) if rot is not None and key not in est.maps._lut else None
+                    cp.cuda.Device().synchronize()
+                    t1 = time.time()
+                    v = est(bins, key=key, src=src, mirror=mirror)
+                    cp.cuda.Device().synchronize()
+                    t_gpu = time.time() - t1
+                    if v.size != sum(nf[t] for t in order) or not np.all(np.isfinite(v)):
+                        raise ValueError(f'i3pcf {st} {group}: {v.size} features, finite {np.all(np.isfinite(v))}')
+                    parts = np.split(v, np.cumsum([nf[t] for t in order])[:-1])
+                    path = i3pcf_path(mock, args.out, st)
+                    entries = mm.read_existing(path)
+                    entries.update(params)
+                    for t, x in zip(order, parts):
+                        if t in need:
+                            entries.update({f'{st}/i3pcf_{t}/values': x,
+                                            f'{st}/i3pcf_{t}/labels': np.array([f'i3pcf|{obs}|{t}|{i}' for i in range(x.size)]),
+                                            f'{st}/i3pcf_{t}/config_hash': np.asarray(hashes[t])})
+                    meta = json.loads(str(entries['meta/json'])) if 'meta/json' in entries else {}
+                    meta.update(sim=str(mock.sim), sim_id=mock.sim_id, model=mock.model, baryon=mock.b,
+                                rotation=mock.r, config=cfg, code=version, maps_hash=mm.maps_hash(cfg),
+                                host=os.uname().nodename, date=time.strftime('%Y-%m-%d %H:%M:%S'))
+                    meta.setdefault('timings', {})[f'{st}/{"_".join(map(str, order))}'] = dict(
+                        prepare=t_prep, gpu=t_gpu, geometry_load=t_load, gpu_used_GB=_gpu_used_GB())
+                    entries['meta/json'] = np.asarray(json.dumps(meta, default=str))
+                    mm.write_atomic(path, entries)
+                    done += 1
+                    mm.log(f'{mock.sim_id} {mock.model} b{mock.b} r{mock.r} {st} i3pcf {need} saved '
+                           f'(GPU {t_gpu:.2f} s, prep {t_prep:.1f} s)')
+                except Exception:
+                    failed += 1
+                    mm.log(f'FAILED i3pcf {st} {group} {mock.sim} {mock.model} b{mock.b} r{mock.r}\n'
+                           f'{traceback.format_exc()}')
+            del est
+            _i3pcf_free()
+    return done, failed
 
 
 def prepare(task, cfg, todo):
@@ -203,19 +354,8 @@ def prepare(task, cfg, todo):
     missing = [str(mock.path(o)) for o in obs_used if not mock.path(o).exists()]
     if missing:
         raise FileNotFoundError(f'missing inputs {missing}')
-    out, share = {}, i3pcf_shares_EB(cfg)
-    for st, items in todo.items():
-        names = cfg['sets'][st]['fields']
-        dst = any(x.startswith('dst_') for x, _ in items)
-        i3 = any(x == 'i3pcf' for x, _ in items)
-        EB = None
-        if dst:
-            r = mass_map_alms(mock, cfg, names, timings, keep_EB=i3 and share)
-            out[st] = r[:3]
-            EB = r[3] if len(r) > 3 else None
-        if i3:                                      # band limit reuses the mass maps' E/B analysis when possible
-            out[('i3pcf', st)] = i3pcf_prepare(mock, cfg, names, timings, EB=EB)
-        del EB
+    out = {st: mass_map_alms(mock, cfg, cfg['sets'][st]['fields'], timings)
+           for st, items in todo.items() if any(x.startswith('dst_') for x, _ in items)}
     params = mm.param_entries(mock.params(obs_used))
     timings['prepare_wall'] = time.time() - t0
     return out, params, timings
@@ -254,8 +394,6 @@ def todo_items(mock, cfg, sets, stats, s, args):
         if 'dst' in stats:
             for f in s['families']:
                 items.append((f'dst_{s["wavelet"]}_{f}', family_hash(cfg, st, names, f, s)))
-        if 'i3pcf' in stats:
-            items.append(('i3pcf', mm.sha(json.dumps(mm.stat_config(cfg, st, names, 'i3pcf'), sort_keys=True))))
         for x, h in items:
             old = entries.get(f'{st}/{x}/config_hash')
             if old is not None and str(old) == h and not args.rerun:
@@ -288,12 +426,6 @@ def run_task(mock, cfg, todo, prepared, s, args, gpu, version):
                                 f'{key}/config_hash': np.asarray(hashes[f'dst_{s["wavelet"]}_{f}'])})
             if raw is not None:
                 entries.update({f'{st}/dst_{s["wavelet"]}_raw/{f}': raw[f] for f in D.FAMILIES})
-        if any(x == 'i3pcf' for x, _ in items):
-            t0 = time.time()
-            v, l = measure_i3pcf_gpu(mock, cfg, names, inputs.get(('i3pcf', st)))
-            timings['i3pcf'] = timings.get('i3pcf', 0.0) + time.time() - t0
-            entries.update({f'{st}/i3pcf/values': v, f'{st}/i3pcf/labels': l,
-                            f'{st}/i3pcf/config_hash': np.asarray(dict(items)['i3pcf'])})
         timings['gpu_wall'] = time.time() - t_start
         timings['gpu_peak_GiB'] = gpu.mem()
         timings['gpu_pool_peak_GiB'] = gpu.mem('peak_pool_bytes')
@@ -337,26 +469,29 @@ def main():
     ap.add_argument('--prefetch', type=int, default=2, help='CPU worker processes preparing the next tasks')
     ap.add_argument('--prep-threads', type=int, default=8, help='OpenMP threads per prefetch worker (healpy)')
     ap.add_argument('--raw', action='store_true', help='also store the unaveraged coefficients (diagnostic)')
+    ap.add_argument('--i3pcf-scales', nargs='+', type=int, help='restrict the i3PCF to these aperture scales')
     ap.add_argument('--out')
     ap.add_argument('--rerun', action='store_true')
     ap.add_argument('--worker', default=f'{os.environ.get("SLURM_PROCID", 0)}/{os.environ.get("SLURM_NTASKS", 1)}')
     args = ap.parse_args()
     cfg = json.loads(Path(args.config).read_text())
+    i, n = map(int, args.worker.split('/'))
     if args.data:
         import measure_data as md
         cfg = md.data_config(cfg)
         if args.out is None:
             sys.exit('--data needs --out')
-        tasks = [(args.data, md.MODEL, md.BARYON, md.ROT)]
+        all_tasks = [(args.data, md.MODEL, md.BARYON, md.ROT)]
+        tasks = all_tasks if i == 0 else []
     else:
-        i, n = map(int, args.worker.split('/'))
-        tasks = [(x, m, b, r) for x in args.sims for m in args.models for b in args.baryons for r in args.rots][i::n]
+        all_tasks = [(x, m, b, r) for x in args.sims for m in args.models for b in args.baryons for r in args.rots]
+        tasks = all_tasks[i::n]
     s = dst_settings(cfg, args)
     signal.signal(signal.SIGTERM, lambda *a: sys.exit(143))
-    gpu = GPU()
+    gpu = GPU() if 'dst' in args.stats else None     # an i3PCF-only process never initialises JAX on the GPU
     version = code_version()
     mm.log(f'startup (imports, JAX device) {time.time() - T_START:.1f} s')
-    mm.log(f'{len(tasks)} tasks on {gpu.device}, sets {args.sets}, stats {args.stats}, dst {s}, '
+    mm.log(f'{len(tasks)} tasks on {gpu.device if gpu else "cupy (i3pcf)"}, sets {args.sets}, stats {args.stats}, dst {s}, '
            f'prefetch {args.prefetch} x {args.prep_threads} threads')
     from concurrent.futures import ProcessPoolExecutor
     import multiprocessing as mp
@@ -376,7 +511,7 @@ def main():
             return None
         return mock, todo, pool.submit(prepare, (x, m, b, r), cfg, todo), None
 
-    k = 0
+    k = 0 if 'dst' in args.stats else len(tasks)
     while k < len(tasks) or queue:
         while k < len(tasks) and len(queue) < max(args.prefetch, 1) + 1:
             q = submit(k)
@@ -394,8 +529,29 @@ def main():
         except Exception:
             failed += 1
             mm.log(f'FAILED {mock.sim} {mock.model} b{mock.b} r{mock.r}\n{traceback.format_exc()}')
+    if 'i3pcf' in args.stats and 'dst' in args.stats:
+        # the dST and i3PCF never share GPU memory: JAX keeps its device memory for the life of the process, so the
+        # i3PCF phase runs in a fresh process (same arguments, --stats i3pcf)
+        pool.shutdown()
+        mm.log(f'dST phase: {done} measured, {failed} failed, {time.time() - t0:.0f} s, GPU peak {gpu.mem():.1f} GiB')
+        argv = [a for a in sys.argv[1:]]
+        k = argv.index('--stats')
+        j = k + 1
+        while j < len(argv) and not argv[j].startswith('--'):
+            j += 1
+        argv[k:j] = ['--stats', 'i3pcf']
+        if '--worker' not in argv:
+            argv += ['--worker', args.worker]
+        rc = subprocess.call([sys.executable, '-u', str(Path(__file__).resolve())] + argv)
+        sys.exit(1 if failed or rc else 0)
+    if 'i3pcf' in args.stats:
+        t1 = time.time()
+        d, f = run_i3pcf(all_tasks, args.sets[i::n], cfg, args, version, pool)   # by sample: geometry once/node
+        done, failed = done + d, failed + f
+        mm.log(f'i3pcf phase: {d} measured, {f} failed, {time.time() - t1:.0f} s')
     pool.shutdown()
-    mm.log(f'done: {done} measured, {failed} failed, {time.time() - t0:.0f} s, GPU peak {gpu.mem():.1f} GiB')
+    mm.log(f'done: {done} measured, {failed} failed, {time.time() - t0:.0f} s'
+           + (f', GPU peak {gpu.mem():.1f} GiB' if gpu else ''))
     sys.exit(1 if failed else 0)
 
 

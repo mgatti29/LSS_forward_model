@@ -8,7 +8,8 @@
 #   NERSC Perlmutter: sbatch -A <acct>_g -C gpu -q regular -N 1 --gpus-per-node=4 -t 06:00:00 ...
 #   CESGA FT3 (2 x A100 per node, 32 CPUs per GPU): sbatch -A cscot -p medium -q medium -N 1 --gres=gpu:a100:2 \
 #       --cpus-per-task=64 --mem=240G -t 1-00:00:00 ...   (PREFETCH=3, PREP_THREADS=10 use the 32 cores of a GPU)
-#   outputs: $STATS_BASE/production/<suite>/<run>/stats_gpu_<model>_b<b>_r<r>.npz
+#   outputs: $STATS_BASE/production/<suite>/<run>/stats_gpu_<model>_b<b>_r<r>.npz (dST),
+#            .../stats_gpu_i3pcf_<set>_<model>_b<b>_r<r>.npz (i3PCF; needs a whole node for host memory)
 #SBATCH -J dd_measure_gpu
 #SBATCH -o logs/%x_%j.out
 set -euo pipefail

@@ -12,8 +12,10 @@ measure (one sample per process, one A100-80GB):
                   path (measure_gpu.prepare, E/B analysis shared with the dST mass maps) gives the same band-limited
                   bins bit for bit.
 analyse OUT...  per sample: shift mean(F - U)/sigma, rms(F - U)/sigma per realisation, corr(F, U), sigma_F/sigma_U per
-                feature and per scale; sigma = scatter of the unfiltered features over the mocks (all mocks) and, for
-                the historical set, the within-simulation scatter (two realisations per simulation: rotations/noise).
+                feature and per scale; sigma = scatter of the unfiltered features over the mocks (all mocks; also the
+                robust 1.4826 MAD) and, for the historical set, the within-simulation scatter (two realisations per
+                simulation).  --max-e JSON --max-e-cut X drops realisations with a stored pixel |e| > X (historical
+                Gower St maps contain unphysical pixels up to |e| ~ 200 from the old source-clustering weight).
 
 usage: compare_i3pcf_bandlimit.py measure OUT --sample S (--hist FILE... | --sim DIR [--models ..])
        compare_i3pcf_bandlimit.py analyse REPORT_DIR OUT1 [OUT2 ...]
@@ -141,9 +143,16 @@ def analyse(a):
         meta = json.loads((d / 'meta.json').read_text())
         z = np.load(d / 'features.npz')
         U, F, ids = z['U'], z['F'], [str(x) for x in z['ids']]
+        n_all, dropped = len(ids), []
+        if a.max_e and meta['sample'] in a.max_e_data:
+            me = a.max_e_data[meta['sample']]
+            bad = {i for i, m in zip(me['ids'], me['max']) if max(m) > a.max_e_cut}
+            keep = np.array([i not in bad for i in ids])
+            dropped = [i for i in ids if i in bad]
+            U, F, ids = U[keep], F[keep], [i for i, k in zip(ids, keep) if k]
         sU, sF = U.std(0, ddof=1), F.std(0, ddof=1)
         D = F - U
-        sig = {'all mocks': sU}
+        sig = {'all mocks': sU, 'robust (MAD)': 1.4826 * np.median(np.abs(U - np.median(U, 0)), 0)}
         if any(i.endswith('.h5') for i in ids):              # within-simulation scatter (2 realisations per sim)
             sims = np.array([i.split('/')[0] for i in ids])
             groups = [np.flatnonzero(sims == s) for s in np.unique(sims)]
@@ -152,7 +161,8 @@ def analyse(a):
             sig['within simulation'] = np.sqrt(var)
         nf = n_features(4)
         edges = np.cumsum([0] + list(nf.values()))
-        rec = dict(n=len(ids), meta={k: meta[k] for k in meta if k not in ('ids',)})
+        rec = dict(n=len(ids), n_measured=n_all, dropped=dropped, max_e_cut=a.max_e_cut if dropped else None,
+                   meta={k: meta[k] for k in meta if k not in ('ids',)})
         for name, s in sig.items():
             shift = np.abs(D.mean(0)) / s
             rms = np.sqrt((D ** 2).mean(0)) / s
@@ -210,12 +220,15 @@ def main():
     s = sub.add_parser('analyse')
     s.add_argument('report')
     s.add_argument('outs', nargs='+')
+    s.add_argument('--max-e', help='JSON {sample: {ids, max (per bin)}} of the largest stored |e| per realisation')
+    s.add_argument('--max-e-cut', type=float, default=3.0)
     a = ap.parse_args()
     if a.cmd == 'measure':
         if bool(a.hist) == bool(a.sim):
             sys.exit('give --hist or --sim')
         measure(a)
     else:
+        a.max_e_data = json.loads(Path(a.max_e).read_text()) if a.max_e else {}
         analyse(a)
 
 
