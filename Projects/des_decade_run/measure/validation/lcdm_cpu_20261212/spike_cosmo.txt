@@ -1,0 +1,5 @@
+flagged sims (ratio>100): 30 of 801
+Omega_m flagged median 0.213 all median 0.292 fraction flagged per quartile [np.float64(0.109), np.float64(0.03), np.float64(0.015), np.float64(0.0)]
+sigma_8 flagged median 1.0 all median 0.803 fraction flagged per quartile [np.float64(0.0), np.float64(0.0), np.float64(0.02), np.float64(0.129)]
+S8 flagged median 0.834 all median 0.79 fraction flagged per quartile [np.float64(0.0), np.float64(0.01), np.float64(0.065), np.float64(0.08)]
+by baryon draw (ratio>100 flags): {'b1': 46, 'b0': 34}
