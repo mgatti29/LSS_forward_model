@@ -4,7 +4,8 @@ import pandas as pd  # only for typing/self; safe to remove if not needed
 import pyccl as ccl  
 from .maps import F_nla,F_TT,convert_to_pix_coord,rotate_and_rebin
 import healpy as hp
-from .source_clustering import shell_bias, noise_modulation, fracdet_map, expected_counts_map, evaluate_SC_correction
+from .source_clustering import shell_bias, noise_modulation, fracdet_map, expected_counts_map, evaluate_SC_correction, \
+    SC_NOISE_NORMS, weighted_noise_moments, analytic_noise_normalisation
 
 
 
@@ -125,7 +126,8 @@ def apply_random_rotation(e1_in: np.ndarray, e2_in: np.ndarray) -> Tuple[np.ndar
 
 def make_WL_sample(ngal_glass, zeff_glass, cosmo_bundle, sims_parameters, nside_maps, fields, cats_Euclid, SC_corrections =None,do_catalog = False, include_SC = True, compact_savings = False, *,
                    noise_model='poisson', IA_model='deltaNLA', halo_IA=None, subtract_IA_noise=True, ia_noise_nside=None,
-                   ia_numerator=None, ia_cap_alpha=1.0, ia_over_D=True, nla_over_D=False):
+                   ia_numerator=None, ia_cap_alpha=1.0, ia_over_D=True, nla_over_D=False,
+                   sc_noise_norm='calibrated'):
     """
     Make survey signal/noise maps (mock shear maps) of each tomographic bin.
 
@@ -208,6 +210,15 @@ def make_WL_sample(ngal_glass, zeff_glass, cosmo_bundle, sims_parameters, nside_
         outside the source-clustering ratio (pixel mean over the galaxies), so it carries no density weighting; source
         clustering still acts on the gravitational shear and on the noise.  True = previous term sum_i n_i IA_i / D
         (bit-identical), which contains a -b delta IA term.  'deltaNLA' is unchanged (its b_TA delta term is explicit).
+    sc_noise_norm : str
+        Normalisation of the source-clustering noise (include_SC=True, noise_model='poisson' only).
+        'calibrated' (default, unchanged): the fixed-cosmology polynomial (A_corr, corr_variance, coeff_kurtosis) with
+        the kurtosis term evaluated on an independent random rotation of the data.  'analytic': F^2 = 1/c_v,
+        c_v = sum r m1 / sum m1 over the observed pixels, r = h(lam D)/h(lam) and m1 = E|n|^2 of the rotated data
+        (exact, per realisation; as the BFD count path).  'analytic_m4': F^2(p) = c (m1_p)^gamma, also matching the
+        expected sum of |e|^4 (source_clustering.analytic_noise_normalisation).  The random draws are identical for
+        the three options (matched noise realisations); SC_corrections are only used by 'calibrated'.  Not the
+        default: prototype under validation (Projects/sc_noise_unified).
 
     Returns
     -------
@@ -237,8 +248,20 @@ def make_WL_sample(ngal_glass, zeff_glass, cosmo_bundle, sims_parameters, nside_
         if not 0 < ia_cap_alpha <= 1:
             raise ValueError('ia_cap_alpha must be in (0, 1]')
 
+    if sc_noise_norm not in SC_NOISE_NORMS:
+        raise ValueError(f'sc_noise_norm must be one of {SC_NOISE_NORMS}')
+    analytic_norm = include_SC and sc_noise_norm != 'calibrated'
+    if analytic_norm and noise_model != 'poisson':
+        raise ValueError("sc_noise_norm 'analytic'/'analytic_m4' need noise_model='poisson'")
+
     # noise rescaling (variance / kurtosis) ---------------------------------------------------------
-    if include_SC:
+    if analytic_norm:
+        corr_variance_array = np.ones(ntomo)          # unused: F^2 is computed per bin below
+        coeff_kurtosis_array = np.zeros(ntomo)
+        A_corr_array = np.ones(ntomo)
+        bias_sc_slope = sims_parameters.get('bias_sc_slope', np.zeros(ntomo))
+        bias = shell_bias(ngal_glass, zeff_glass, sims_parameters['bias_sc'], bias_sc_slope)
+    elif include_SC:
         if SC_corrections is None:
             raise ValueError('include_SC=True needs SC_corrections')
         if noise_model == 'poisson' and SC_corrections.get('format') != 'SC_v2_polynomial':
@@ -352,7 +375,8 @@ def make_WL_sample(ngal_glass, zeff_glass, cosmo_bundle, sims_parameters, nside_
             noise_scale = np.sqrt(d_gal)
         else:
             lam = expected_counts_map(pix, nside_maps, fracdet)
-            noise_scale = d_gal * np.sqrt(noise_modulation(d_gal, lam[pix], noise_model))
+            r_gal = noise_modulation(d_gal, lam[pix], noise_model)
+            noise_scale = d_gal * np.sqrt(r_gal)
 
         # three independent rotations: noise map, noise added to the signal, data noise (reference)
         es1,es2 = apply_random_rotation(cats_Euclid[tomo]['e1']*noise_scale, cats_Euclid[tomo]['e2']*noise_scale)
@@ -391,7 +415,21 @@ def make_WL_sample(ngal_glass, zeff_glass, cosmo_bundle, sims_parameters, nside_
 
         # variance / kurtosis rescaling of the noise
         var_ = e1r_map0_ref**2 + e2r_map0_ref**2
-        noise_factor = 1/(np.sqrt(A_corr_array[tomo]*corr_variance_array[tomo])) * np.sqrt((1+coeff_kurtosis_array[tomo]*var_))
+        sc_norm_info = None
+        if analytic_norm:
+            # per-realisation analytic normalisation: r and the catalogue moments are constant inside a pixel
+            # (D and lam are pixel quantities), so the noise of pixel p is F(p) sqrt(r_p) n_p
+            norm_pix = mask_sims & (n_map != 0)
+            r_map = np.zeros(npix)
+            r_map[pix] = r_gal
+            m1_map, m2_map = weighted_noise_moments(pix, w, cats_Euclid[tomo]['e1'], cats_Euclid[tomo]['e2'], npix)
+            F2, sc_norm_info = analytic_noise_normalisation(r_map[norm_pix], m1_map[norm_pix], m2_map[norm_pix],
+                                                            method=sc_noise_norm)
+            noise_factor = np.zeros(npix)
+            noise_factor[norm_pix] = np.sqrt(F2)
+            del F2, m2_map
+        else:
+            noise_factor = 1/(np.sqrt(A_corr_array[tomo]*corr_variance_array[tomo])) * np.sqrt((1+coeff_kurtosis_array[tomo]*var_))
 
         # halo IA: remove its white variance (already in the data shapes) from the noise
         #   factor(p) = sqrt(1 - var_IA(p) / var_noise(p)),  var_IA = 0.5 <numerator_sq / D^2> (ia_over_D)
@@ -445,6 +483,8 @@ def make_WL_sample(ngal_glass, zeff_glass, cosmo_bundle, sims_parameters, nside_
                 maps_sim[tomo]['ia_noise_factor'] = ia_noise_factor
             if ia_cap_alpha is not None:
                 maps_sim[tomo].update(ia_cap_factor=cap, ia_var_noise=var_noise, ia_var_IA=var_IA)
+            if analytic_norm:
+                maps_sim[tomo].update(sc_noise_r=r_map, sc_noise_m1=m1_map, sc_noise_norm=sc_norm_info)
 
         if do_catalog:
             # per galaxy: signal g_tot / D (+ halo IA), noise rescaled as the pixel maps

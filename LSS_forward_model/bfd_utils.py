@@ -17,8 +17,8 @@ if str(REPO_ROOT) not in sys.path:
 import healpy as hp
 import pyccl as ccl
 from .maps import F_nla, F_TT, convert_to_pix_coord, rotate_and_rebin, rotation_mirrors
-from .source_clustering import (evaluate_SC_correction, expected_counts_map, fracdet_map, noise_modulation,
-                                shell_bias)
+from .source_clustering import (analytic_noise_normalisation, evaluate_SC_correction, expected_counts_map,
+                                fracdet_map, noise_modulation, shell_bias)
 
 
 complexTypeFor = {
@@ -527,7 +527,8 @@ def make_bfd_map(
     return se1_map, se2_map, mask_map, n_source
 
 
-def make_bfd_map_count(cat, Rbar_code, nside=1024, random_rotate=False, rotate_selection=None, nmin=3, rng=None):
+def make_bfd_map_count(cat, Rbar_code, nside=1024, random_rotate=False, rotate_selection=None, nmin=3, rng=None,
+                       return_V4=False):
     """
     Count-normalised BFD map (adopted 2026-11-20; validation:
     /global/cfs/cdirs/m5099/des_decade_run_outputs/bfd_cnt_validation/REPORT.md):
@@ -542,6 +543,8 @@ def make_bfd_map_count(cat, Rbar_code, nside=1024, random_rotate=False, rotate_s
 
     Returns e1, e2, n_gal (npix float), mask (bool), V (npix) = 0.5 sum_rows |q|^2 (rotation invariant), so the
     exact per-pixel, per-component noise variance of the rotated map is V_p cR / N_p^2, cR = ||Rbar^-1||_F^2 / 2.
+    return_V4: also return V4 = sum_rows |q|^4 (rotation invariant; for the fourth moment of the noise, see
+    source_clustering.analytic_noise_normalisation).
     """
     if rng is None:
         rng = np.random.default_rng()
@@ -583,6 +586,7 @@ def make_bfd_map_count(cat, Rbar_code, nside=1024, random_rotate=False, rotate_s
     Q1 = np.bincount(pix, weights=q_all[:, 0], minlength=npix)
     Q2 = np.bincount(pix, weights=q_all[:, 1], minlength=npix)
     V = 0.5 * np.bincount(pix, weights=q_all[:, 0]**2 + q_all[:, 1]**2, minlength=npix)
+    V4 = np.bincount(pix, weights=(q_all[:, 0]**2 + q_all[:, 1]**2)**2, minlength=npix) if return_V4 else None
     del q_all, pix
 
     mask = n_gal >= max(nmin, 1)
@@ -591,12 +595,15 @@ def make_bfd_map_count(cat, Rbar_code, nside=1024, random_rotate=False, rotate_s
     e2 = np.zeros(npix, dtype=float)
     e1[mask] = (Rinv_lib[0, 0] * Q1[mask] + Rinv_lib[0, 1] * Q2[mask]) / n_gal[mask]
     e2[mask] = (Rinv_lib[1, 0] * Q1[mask] + Rinv_lib[1, 1] * Q2[mask]) / n_gal[mask]
+    if return_V4:
+        return e1, e2, n_gal, mask, V, V4
     return e1, e2, n_gal, mask, V
 
 
 def _count_estimator_bin(cat, Rbar_code, g1_map, g2_map, d_map, h1_map, h2_map, numerator_sq, lam_map, dm,
                          include_SC, noise_model, ia_on, ia_cap_alpha, ia_self_nside, nside, nmin,
-                         random_rotate, rotate_selection, rng, do_noise, do_data, decompose_shear):
+                         random_rotate, rotate_selection, rng, do_noise, do_data, decompose_shear,
+                         sc_noise_norm='analytic'):
     """One tomographic bin of make_BFD_sample(estimator='count') (REPORT.md sections 3.2 and 6):
 
         e_mock = dm (gamma + s_cap gamma_IA) + sqrt(s2_p) alpha_p n_p,
@@ -604,17 +611,30 @@ def _count_estimator_bin(cat, Rbar_code, g1_map, g2_map, d_map, h1_map, h2_map, 
     unit (global) shear response; n_p = count-normalised map of the randomly rotated rows; exact data noise
     variance v_p = V_p cR / N_p^2; SC: s2_p = [h(lam D)/h(lam)]_p / cv, cv = sum_M s2 v / sum_M v (total noise
     variance conserved on the mask); halo IA: local cap s_cap = min(1, sqrt(alpha s2 v / var_IA)) on the realised
-    per-pixel self term var_IA = 0.5 numerator_sq, alpha_p^2 = 1 - s_cap^2 var_IA / (s2 v)."""
+    per-pixel self term var_IA = 0.5 numerator_sq, alpha_p^2 = 1 - s_cap^2 var_IA / (s2 v).
+    sc_noise_norm 'analytic_m4' (optional, not default): s2_p = r_p F2_p with F2 = c m1^gamma also matching the expected
+    sum of |e|^4 of the rotated data, m1 = 2 v, m2 = (alpha^2 + |beta|^2/2)(2 V2^2 - V4)/N^4
+    (source_clustering.analytic_noise_normalisation; Projects/sc_noise_unified)."""
     npix = hp.nside2npix(nside)
     Rinv_lib = np.linalg.inv(-np.asarray(Rbar_code, dtype=float))
     cR = 0.5 * np.sum(Rinv_lib**2)
 
     rng_sim = np.random.default_rng(rng.integers(0, 2**32 - 1))
-    e1_rot, e2_rot, n_gal, mask, V = make_bfd_map_count(cat, Rbar_code, nside=nside, random_rotate=random_rotate,
-                                                        rotate_selection=rotate_selection, nmin=nmin, rng=rng_sim)
+    if sc_noise_norm not in ('analytic', 'analytic_m4'):
+        raise ValueError("estimator='count': sc_noise_norm must be 'analytic' (default) or 'analytic_m4'")
+    m4 = include_SC and sc_noise_norm == 'analytic_m4'
+    sc_norm_info = None
+    res = make_bfd_map_count(cat, Rbar_code, nside=nside, random_rotate=random_rotate,
+                             rotate_selection=rotate_selection, nmin=nmin, rng=rng_sim, return_V4=m4)
+    e1_rot, e2_rot, n_gal, mask, V = res[:5]
     v = np.zeros(npix, dtype=float)
     v[mask] = V[mask] * cR / n_gal[mask]**2
-    del V
+    if m4:
+        M = Rinv_lib.T @ Rinv_lib
+        kappa4 = (0.5*(M[0, 0] + M[1, 1]))**2 + 0.5*((0.5*(M[0, 0] - M[1, 1]))**2 + M[0, 1]**2)
+        m2_bfd = np.zeros(npix, dtype=float)
+        m2_bfd[mask] = kappa4 * (2*(2*V[mask])**2 - res[5][mask]) / n_gal[mask]**4
+    del V, res
 
     s2 = np.zeros(npix, dtype=float)
     s2[mask] = 1.0
@@ -626,7 +646,12 @@ def _count_estimator_bin(cat, Rbar_code, g1_map, g2_map, d_map, h1_map, h2_map, 
         s2[:] = 0.0
         s2[good] = noise_modulation(d_map[good], lam_map[good], "poisson")
         cv = float(np.sum((s2 * v)[mask]) / np.sum(v[mask]))
-        s2 /= cv
+        if m4:
+            F2, sc_norm_info = analytic_noise_normalisation(s2[mask], 2*v[mask], m2_bfd[mask], method='analytic_m4')
+            s2[mask] *= F2
+            del F2
+        else:
+            s2 /= cv
     var_noise = s2 * v
 
     alpha = np.zeros(npix, dtype=float)
@@ -663,7 +688,7 @@ def _count_estimator_bin(cat, Rbar_code, g1_map, g2_map, d_map, h1_map, h2_map, 
     gamma2_map = np.where(mask, dm * g2_map, 0.0)
     out = {"g1_map": g1_map, "g2_map": g2_map, "gamma1_map": gamma1_map, "gamma2_map": gamma2_map,
            "d_map": d_map, "q_noise_scale_map": scale, "ia_noise_factor": alpha, **cap_out,
-           "var_noise_data": v, "sc_cv": cv,
+           "var_noise_data": v, "sc_cv": cv, "sc_noise_norm": sc_norm_info,
            "e1": scale * e1_rot + gamma1_map, "e2": scale * e2_rot + gamma2_map,
            "mask": mask, "n_source": n_gal}
     if decompose_shear:
@@ -746,6 +771,7 @@ def make_BFD_sample(
     nmin=3,
     ia_over_D=True,
     nla_over_D=False,
+    sc_noise_norm=None,
 ):
     """
     BFD analogue of make_WL_sample.
@@ -808,6 +834,10 @@ def make_BFD_sample(
     The deterministic injected shear enters make_bfd_map through q -> q + R gamma.
     Therefore the physical sim sign should be fixed here, not by flipping the final
     e1/e2 sim map after the fact.
+    sc_noise_norm: SC noise normalisation of the count estimator: None/'analytic' (default, unchanged: s2 = r / c_v,
+        exact per realisation) or 'analytic_m4' (optional, not default: s2 = r c m1^gamma, also matching the expected
+        sum of |e|^4 of the rotated data; Projects/sc_noise_unified).  The random draws are the same for both.  The
+        'ml' estimator keeps the calibrated rescaling.
     """
 
     if rng is None:
@@ -842,6 +872,8 @@ def make_BFD_sample(
         if compact_savings or minimal_output:
             raise ValueError("estimator='count' returns full maps (compact_savings/minimal_output not supported)")
         SC_corrections = None
+    elif sc_noise_norm not in (None, "calibrated"):
+        raise ValueError("estimator='ml' uses the calibrated SC noise rescaling only (sc_noise_norm None/'calibrated')")
     if IA_model not in ("NLA", "deltaNLA", "halo"):
         raise ValueError("IA_model must be 'NLA', 'deltaNLA' or 'halo'")
     if IA_model == "halo" and halo_IA is None:
@@ -1032,7 +1064,8 @@ def make_BFD_sample(
                 cat_this, Rbar[tomo], g1_map, g2_map, d_map,
                 h1_map if IA_model == "halo" else None, h2_map if IA_model == "halo" else None, nsq, lam_t,
                 dm[tomo], include_SC, noise_model, ia_on, ia_cap_alpha, ia_self_nside, nside_maps, nmin,
-                random_rotate, rotate_selection, rng, do_noise, do_data, decompose_shear)
+                random_rotate, rotate_selection, rng, do_noise, do_data, decompose_shear,
+                sc_noise_norm=sc_noise_norm or 'analytic')
             maps_this.update(n_obj_map=n_obj_map, pix_cat=pix_cat, pix_sim=pix_sim)
             maps_sim[tomo] = maps_this
             continue

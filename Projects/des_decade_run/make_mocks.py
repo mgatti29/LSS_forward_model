@@ -266,13 +266,19 @@ def base_parameters(sims_parameters, sample, nuisance, rot):
     return p
 
 
-def make_mock(sample, model, ia, halo_IA, sims_parameters, nuisance, zeff, ngal, cosmo_bundle, fields, rot):
+def make_mock(sample, model, ia, halo_IA, sims_parameters, nuisance, zeff, ngal, cosmo_bundle, fields, rot,
+              sc_noise_norm=None):
     """Full-sky mock maps of one sample + the fraction of pixels with var_IA > var_noise per bin."""
     p = base_parameters(sims_parameters, sample, nuisance, rot)
     if model == 'nla':
         p.update(A_IA=ia['A_IA'], eta_IA=ia['eta_IA'])
     kwargs = dict(noise_model='poisson', IA_model='halo' if model == 'halo' else 'NLA',
                   halo_IA=halo_IA if model == 'halo' else None)
+    if sample.is_bfd and sc_noise_norm == 'calibrated':  # the BFD count path has no calibrated option (= default)
+        sc_noise_norm = None
+    if sc_noise_norm is not None:                        # optional SC noise normalisation (default: unchanged)
+        kwargs['sc_noise_norm'] = sc_noise_norm
+        p['sc_noise_norm'] = sc_noise_norm
     if model == 'halo':                                  # local IA cap, per-pixel self term (config ia_cap)
         cap = IA_CFG['halo']['ia_cap']
         kwargs.update(ia_cap_alpha=cap['alpha'])
@@ -359,6 +365,9 @@ def main():
     ap.add_argument('--no-kappa-cmb', action='store_true')
     ap.add_argument('--cleanup', action='store_true', help='delete extracted FoF files and the IA halo lightcone')
     ap.add_argument('--nproc', type=int, help='processes for the forked pools (default: cores of this task)')
+    ap.add_argument('--sc-noise-norm', choices=['calibrated', 'analytic', 'analytic_m4'],
+                    help='SC noise normalisation (default: unchanged, i.e. calibrated for mdet/DECADE and analytic for '
+                         'the BFD count estimator; calibrated is invalid for BFD count).  Use a separate --out.')
     args = ap.parse_args()
 
     global NPROC
@@ -474,7 +483,7 @@ def main():
                     for s in pending:
                         _, _, zeff, ngal = geometry[s]
                         mock, _ = make_mock(samples[s], model, ia, None, p_b, nuisance[s], zeff, ngal,
-                                            cosmo_bundle, fields, r)
+                                            cosmo_bundle, fields, r, sc_noise_norm=args.sc_noise_norm)
                         mock['IA_params'] = ia
                         np.save(out/f'mock_{model}_b{b}_r{r}_{s}.npy', mock)
                         log(f'saved mock_{model}_b{b}_r{r}_{s}  A_IA {ia["A_IA"]:.3f} eta_IA {ia["eta_IA"]:.3f}')
@@ -513,7 +522,7 @@ def main():
                         for s in targets:
                             _, _, zeff, ngal = geometry[s]
                             mocks[s], frac = make_mock(samples[s], model, ia, halo[s], p_b, nuisance[s], zeff, ngal,
-                                                       cosmo_bundle, fields, r)
+                                                       cosmo_bundle, fields, r, sc_noise_norm=args.sc_noise_norm)
                             mocks[s]['ia_noise_fraction'] = frac
                             worst[s] = max(frac)
                             halo[s] = None
