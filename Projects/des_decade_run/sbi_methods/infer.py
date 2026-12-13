@@ -45,9 +45,10 @@ def main():
     ap.add_argument('--K', type=int, default=3)
     ap.add_argument('--name')
     ap.add_argument('--threads', type=int, default=8)
+    ap.add_argument('--drop-flagged', action='store_true', help='DIAGNOSTIC: exclude flagged tasks from NPE training')
     a = ap.parse_args()
     torch.set_num_threads(a.threads)
-    name = a.name or f'{"|".join(a.comp)}__npe_{a.ia}_K{a.K}'
+    name = a.name or f'{"|".join(a.comp)}__npe_{a.ia}_K{a.K}' + ('__DIAG_noflag' if a.drop_flagged else '')
     out = sbim.ROOT / 'infer' / name.replace('|', '++')
     if (out / 'results.json').exists():
         print('exists', out)
@@ -60,6 +61,8 @@ def main():
     cd = np.concatenate([np.load(sbim.ROOT / 'compress' / c / 'summaries_data.npy') for c in a.comp])
     T = sbim.theta(P, sbim.COSMO)
     rows = sbim.ia_mask(ia_nla, a.ia)
+    if a.drop_flagged:
+        rows = rows & ~flg
 
     def sel(idx, use_rows=True):
         m = np.zeros(rows.shape, bool)

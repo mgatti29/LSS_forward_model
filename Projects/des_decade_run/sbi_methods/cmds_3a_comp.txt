@@ -1,0 +1,40 @@
+$PY -u compress.py --samples DESY6 --stats peaks --ia mixed --method vmim --targets cos --k 4 --pca 96
+$PY -u compress.py --samples BFD --stats peaks --ia mixed --method vmim --targets cos --k 4 --pca 96
+$PY -u compress.py --samples SGC --stats peaks --ia mixed --method vmim --targets cos --k 4 --pca 96
+$PY -u compress.py --samples NGC --stats peaks --ia mixed --method vmim --targets cos --k 4 --pca 96
+$PY -u compress.py --samples DESY6 BFD SGC NGC --stats peaks --ia mixed --method vmim --targets cos --k 4 --pca 96
+$PY -u compress.py --samples DESY6 --stats pdf --ia mixed --method vmim --targets cos --k 4 --pca 96
+$PY -u compress.py --samples BFD --stats pdf --ia mixed --method vmim --targets cos --k 4 --pca 96
+$PY -u compress.py --samples SGC --stats pdf --ia mixed --method vmim --targets cos --k 4 --pca 96
+$PY -u compress.py --samples NGC --stats pdf --ia mixed --method vmim --targets cos --k 4 --pca 96
+$PY -u compress.py --samples DESY6 BFD SGC NGC --stats pdf --ia mixed --method vmim --targets cos --k 4 --pca 96
+$PY -u compress.py --samples DESY6 --stats minkowski --ia mixed --method vmim --targets cos --k 4 --pca 96
+$PY -u compress.py --samples BFD --stats minkowski --ia mixed --method vmim --targets cos --k 4 --pca 96
+$PY -u compress.py --samples SGC --stats minkowski --ia mixed --method vmim --targets cos --k 4 --pca 96
+$PY -u compress.py --samples NGC --stats minkowski --ia mixed --method vmim --targets cos --k 4 --pca 96
+$PY -u compress.py --samples DESY6 BFD SGC NGC --stats minkowski --ia mixed --method vmim --targets cos --k 4 --pca 96
+$PY -u compress.py --samples DESY6 --stats mom2 peaks --ia mixed --method vmim --targets cos --k 4 --pca 96
+$PY -u compress.py --samples BFD --stats mom2 peaks --ia mixed --method vmim --targets cos --k 4 --pca 96
+$PY -u compress.py --samples SGC --stats mom2 peaks --ia mixed --method vmim --targets cos --k 4 --pca 96
+$PY -u compress.py --samples NGC --stats mom2 peaks --ia mixed --method vmim --targets cos --k 4 --pca 96
+$PY -u compress.py --samples DESY6 BFD SGC NGC --stats mom2 peaks --ia mixed --method vmim --targets cos --k 4 --pca 96
+$PY -u compress.py --samples DESY6 --stats mom2 pdf --ia mixed --method vmim --targets cos --k 4 --pca 96
+$PY -u compress.py --samples BFD --stats mom2 pdf --ia mixed --method vmim --targets cos --k 4 --pca 96
+$PY -u compress.py --samples SGC --stats mom2 pdf --ia mixed --method vmim --targets cos --k 4 --pca 96
+$PY -u compress.py --samples NGC --stats mom2 pdf --ia mixed --method vmim --targets cos --k 4 --pca 96
+$PY -u compress.py --samples DESY6 BFD SGC NGC --stats mom2 pdf --ia mixed --method vmim --targets cos --k 4 --pca 96
+$PY -u compress.py --samples DESY6 --stats mom2 minkowski --ia mixed --method vmim --targets cos --k 4 --pca 96
+$PY -u compress.py --samples BFD --stats mom2 minkowski --ia mixed --method vmim --targets cos --k 4 --pca 96
+$PY -u compress.py --samples SGC --stats mom2 minkowski --ia mixed --method vmim --targets cos --k 4 --pca 96
+$PY -u compress.py --samples NGC --stats mom2 minkowski --ia mixed --method vmim --targets cos --k 4 --pca 96
+$PY -u compress.py --samples DESY6 BFD SGC NGC --stats mom2 minkowski --ia mixed --method vmim --targets cos --k 4 --pca 96
+$PY -u compress.py --samples DESY6 --stats mom3 peaks pdf minkowski --ia mixed --method vmim --targets cos --k 4 --pca 96
+$PY -u compress.py --samples BFD --stats mom3 peaks pdf minkowski --ia mixed --method vmim --targets cos --k 4 --pca 96
+$PY -u compress.py --samples SGC --stats mom3 peaks pdf minkowski --ia mixed --method vmim --targets cos --k 4 --pca 96
+$PY -u compress.py --samples NGC --stats mom3 peaks pdf minkowski --ia mixed --method vmim --targets cos --k 4 --pca 96
+$PY -u compress.py --samples DESY6 BFD SGC NGC --stats mom3 peaks pdf minkowski --ia mixed --method vmim --targets cos --k 4 --pca 96
+$PY -u compress.py --samples DESY6 --stats mom2 mom3 peaks pdf minkowski --ia mixed --method vmim --targets cos --k 4 --pca 96
+$PY -u compress.py --samples BFD --stats mom2 mom3 peaks pdf minkowski --ia mixed --method vmim --targets cos --k 4 --pca 96
+$PY -u compress.py --samples SGC --stats mom2 mom3 peaks pdf minkowski --ia mixed --method vmim --targets cos --k 4 --pca 96
+$PY -u compress.py --samples NGC --stats mom2 mom3 peaks pdf minkowski --ia mixed --method vmim --targets cos --k 4 --pca 96
+$PY -u compress.py --samples DESY6 BFD SGC NGC --stats mom2 mom3 peaks pdf minkowski --ia mixed --method vmim --targets cos --k 4 --pca 96

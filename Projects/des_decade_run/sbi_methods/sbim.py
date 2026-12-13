@@ -11,6 +11,7 @@ Nothing is clipped or discarded: flagged (kurtosis-spike) tasks stay in, and are
 import hashlib
 import json
 import math
+import re
 import os
 import subprocess
 import time
@@ -51,16 +52,38 @@ def params():
     return P, z['ia_nla'], list(z['sims']), list(z['tasks'])
 
 
-def features(stats, samples):
-    """sims x 16 x F for the samples (concatenated in order) and statistic families; data vector; labels."""
-    Xs, xd, lab = [], [], []
+def feature_keep(labels, drop_bin0=False, drop_scales=()):
+    """Diagnostic feature cuts by label (never the baseline): drop every feature involving tomographic bin 0
+    (auto, cross or merged-bin combinations) and/or the given smoothing scales (arcmin)."""
+    keep = np.ones(len(labels), bool)
+    for i, l in enumerate(labels):
+        parts = l.split('|')
+        if drop_bin0 and re.search(r':0(\*|\+|$)', parts[1]):
+            keep[i] = False
+        if drop_scales and parts[2] in {str(x) for x in drop_scales}:
+            keep[i] = False
+    return keep
+
+
+def features(stats, samples, drop_bin0=False, drop_scales=(), with_blocks=False):
+    """sims x 16 x F for the samples (concatenated in order) and statistic families; data vector; labels
+    (+ block id per feature: one block per (statistic family, sample))."""
+    Xs, xd, lab, blk = [], [], [], []
+    nb = 0
     for st in stats:
         z = np.load(FEAT / f'features_{st}.npz')
-        idx = [list(z['sets']).index(s) for s in samples]
-        Xs.append(z['X'][:, :, idx].reshape(z['X'].shape[0], z['X'].shape[1], -1))
-        xd.append(z['x_data'][idx].reshape(-1))
-        lab.append(z['labels'][idx].reshape(-1))
-    return np.concatenate(Xs, -1), np.concatenate(xd), np.concatenate(lab)
+        sets = list(z['sets'])
+        for s in samples:
+            j = sets.index(s)
+            l = z['labels'][j].astype(str)
+            k = feature_keep(l, drop_bin0, drop_scales)
+            Xs.append(z['X'][:, :, j][..., k])
+            xd.append(z['x_data'][j][k])
+            lab.append(l[k])
+            blk.append(np.full(k.sum(), nb))
+            nb += 1
+    out = (np.concatenate(Xs, -1), np.concatenate(xd), np.concatenate(lab))
+    return out + (np.concatenate(blk),) if with_blocks else out
 
 
 def splits():
@@ -101,6 +124,8 @@ def target_names(spec, samples, ia):
         return list(COSMO)
     if spec == 'cosS8':
         return ['Omega_m', 'S_8']
+    if spec == 'nuis':
+        return nuisance_names(samples, ia)
     names = ['Omega_m', 'S_8'] + {'nla': ['A_IA', 'eta_IA'], 'halo': ['IA_a_c', 'IA_eta_c'], 'mixed': []}[ia]
     names += ['log10_M_c', 'Omega_b', 'h', 'n_s', 'theta_ej', 'eta']
     if spec == 'hist':
@@ -108,6 +133,23 @@ def target_names(spec, samples, ia):
             names += [f'{s}:bias_sc_{b}' for b in range(4)] + [f'{s}:m_{b}' for b in range(4)]
             if s in ('SGC', 'NGC'):
                 names += [f'{s}:dz_{b}' for b in range(4)]
+    return names
+
+
+IA_NAMES = {'nla': ['A_IA', 'eta_IA'], 'halo': ['IA_a_c', 'IA_eta_c', 'IA_A_s', 'IA_eta_s', 'IA_f_c'], 'mixed': []}
+BARYON_NAMES = ['log10_M_c', 'theta_ej', 'eta']
+
+
+def nuisance_names(samples, ia):
+    """Nuisance-retaining targets: Omega_m, sigma_8, the IA parameters of the model (none for mixed), baryons, and per
+    sample the source-clustering bias and slope per bin, m per bin and (DECADE only; DESY6/BFD use paired n(z)
+    realisations with dz = 0) dz per bin."""
+    names = ['Omega_m', 'sigma_8'] + IA_NAMES[ia] + BARYON_NAMES
+    for s in samples:
+        names += [f'{s}:bias_sc_{b}' for b in range(4)] + [f'{s}:bias_sc_slope_{b}' for b in range(4)]
+        names += [f'{s}:m_{b}' for b in range(4)]
+        if s in ('SGC', 'NGC'):
+            names += [f'{s}:dz_{b}' for b in range(4)]
     return names
 
 

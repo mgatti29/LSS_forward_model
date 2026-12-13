@@ -73,9 +73,17 @@ def main():
     ap.add_argument('--procs', type=int, default=32)
     ap.add_argument('--seed', type=int, default=0)
     ap.add_argument('--name')
+    ap.add_argument('--pca', type=int, default=0, help='block PCA: per (statistic, sample) block with more than '
+                    '--pca-min features, keep the leading K whitened components of the standardised training rows')
+    ap.add_argument('--pca-min', type=int, default=256)
+    ap.add_argument('--drop-bin0', action='store_true', help='DIAGNOSTIC: drop features involving tomographic bin 0')
+    ap.add_argument('--drop-scales', nargs='*', type=int, default=[], help='DIAGNOSTIC: drop smoothing scales (arcmin)')
+    ap.add_argument('--drop-flagged', action='store_true', help='DIAGNOSTIC: exclude flagged (spike) tasks from training')
     a = ap.parse_args()
     name = a.name or f'{"+".join(a.samples)}__{"+".join(a.stats)}__{a.ia}__{a.method}__{a.targets}' + \
-        (f'_k{a.k}' if a.method == 'vmim' else '')
+        (f'_k{a.k}' if a.method == 'vmim' else '') + (f'__pca{a.pca}' if a.pca else '') + \
+        ('__DIAG_nob0' if a.drop_bin0 else '') + (f'__DIAG_no{"-".join(map(str, a.drop_scales))}' if a.drop_scales else '') + \
+        ('__DIAG_noflag' if a.drop_flagged else '')
     out = sbim.ROOT / 'compress' / name
     if (out / 'summaries.npy').exists():
         print('exists', out)
@@ -83,10 +91,12 @@ def main():
     (out / 'nets').mkdir(parents=True, exist_ok=True)
     P, ia_nla, sims, tasks = sbim.params()
     sp = sbim.splits()
-    X, xd, labels = sbim.features(a.stats, a.samples)
+    X, xd, labels, blocks = sbim.features(a.stats, a.samples, a.drop_bin0, a.drop_scales, with_blocks=True)
     names = sbim.target_names(a.targets, a.samples, a.ia)
     T = sbim.theta(P, names)
     rows = sbim.ia_mask(ia_nla, a.ia)
+    if a.drop_flagged:
+        rows = rows & ~sbim.flagged_mask()
 
     def sel(idx):
         m = np.zeros(rows.shape, bool)
@@ -99,10 +109,29 @@ def main():
     xn = sbim.Norm(Xf[tr])
     xn.save(out / 'input_norm.npz')
     Xs = xn(Xf)
+    xdn = xn(xd[None])
+    pca_info = {}
+    if a.pca:
+        cols, cold = [], []
+        for b in np.unique(blocks):
+            m = blocks == b
+            if m.sum() <= a.pca_min:
+                cols.append(Xs[:, m]); cold.append(xdn[:, m])
+                continue
+            Z = Xs[tr][:, m]
+            mu = Z.mean(0)
+            U, sv, Vt = np.linalg.svd(Z - mu, full_matrices=False)
+            V = Vt[:a.pca].T
+            sd_ = (Z - mu) @ V
+            sd_ = sd_.std(0)
+            np.savez(out / f'pca_block{int(b)}.npz', mean=mu, V=V, std=sd_, cols=np.flatnonzero(m))
+            cols.append(((Xs[:, m] - mu) @ V) / sd_); cold.append(((xdn[:, m] - mu) @ V) / sd_)
+            pca_info[int(b)] = dict(n_in=int(m.sum()), k=a.pca, var_frac=float((sv[:a.pca] ** 2).sum() / (sv ** 2).sum()))
+        Xs, xdn = np.concatenate(cols, 1), np.concatenate(cold, 1)
     rng = Tf[tr].max(0) - Tf[tr].min(0)
     lo, hi = Tf[tr].min(0) - .05 * rng, Tf[tr].max(0) + .05 * rng
     report = dict(name=name, method=a.method, samples=a.samples, stats=a.stats, ia=a.ia, targets=names,
-                  n_features=int(X.shape[-1]), n_train_rows=int(tr.sum()), n_val_rows=int(va.sum()),
+                  n_features=int(X.shape[-1]), n_inputs=int(Xs.shape[1]), pca=pca_info, n_train_rows=int(tr.sum()), n_val_rows=int(va.sum()),
                   code=sbim.code_version(), date=sbim.stamp(), args=vars(a))
     torch.manual_seed(a.seed)
 
@@ -124,7 +153,7 @@ def main():
             tm, ts = best['tnorm']
             with torch.no_grad():
                 S[:, j] = np.clip(m(sbim.t32(Xs)).numpy()[:, 0] * ts[0] + tm[0], lo[j], hi[j])
-                sd[j] = np.clip(m(sbim.t32(xn(xd[None]))).numpy()[0, 0] * ts[0] + tm[0], lo[j], hi[j])
+                sd[j] = np.clip(m(sbim.t32(xdn)).numpy()[0, 0] * ts[0] + tm[0], lo[j], hi[j])
             torch.save(dict(state=best['state'], width=best['width'], tnorm=[tm, ts], clip=[lo[j], hi[j]]),
                        out / 'nets' / f'{j:02d}_{n.replace(":", "_")}.pt')
             sel_info[n] = dict(width=best['width'], seed=best['seed'], rmse_val=best['rmse_val'],
@@ -145,7 +174,7 @@ def main():
             model.eval()
             with torch.no_grad():
                 S = tn.inv(model(sbim.t32(Xs)).numpy())
-                sd = tn.inv(model(sbim.t32(xn(xd[None]))).numpy())[0]
+                sd = tn.inv(model(sbim.t32(xdn)).numpy())[0]
             snames = names
             report['val_mse_std'] = best
             report['val_rmse'] = dict(zip(names, np.sqrt(np.mean((S[va] - Tf[va]) ** 2, 0)).tolist()))
@@ -163,7 +192,7 @@ def main():
             model.eval()
             with torch.no_grad():
                 S = model.c(sbim.t32(Xs)).numpy()
-                sd = model.c(sbim.t32(xn(xd[None]))).numpy()[0]
+                sd = model.c(sbim.t32(xdn)).numpy()[0]
             snames = [f'vmim_t{i}' for i in range(a.k)]
             report['val_nll_std'] = best
             torch.save(model.state_dict(), out / 'nets' / 'vmim.pt')
