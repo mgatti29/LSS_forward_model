@@ -1,0 +1,40 @@
+$PY -u compress.py --samples DESY6 --stats mom3 --ia nla --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples BFD --stats mom3 --ia nla --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples SGC --stats mom3 --ia nla --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples NGC --stats mom3 --ia nla --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples DESY6 --stats mom3 --ia halo --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples BFD --stats mom3 --ia halo --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples SGC --stats mom3 --ia halo --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples NGC --stats mom3 --ia halo --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples DESY6 --stats peaks --ia nla --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples BFD --stats peaks --ia nla --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples SGC --stats peaks --ia nla --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples NGC --stats peaks --ia nla --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples DESY6 --stats peaks --ia halo --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples BFD --stats peaks --ia halo --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples SGC --stats peaks --ia halo --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples NGC --stats peaks --ia halo --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples DESY6 --stats pdf --ia nla --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples BFD --stats pdf --ia nla --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples SGC --stats pdf --ia nla --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples NGC --stats pdf --ia nla --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples DESY6 --stats pdf --ia halo --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples BFD --stats pdf --ia halo --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples SGC --stats pdf --ia halo --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples NGC --stats pdf --ia halo --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples DESY6 --stats mom2 peaks --ia nla --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples BFD --stats mom2 peaks --ia nla --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples SGC --stats mom2 peaks --ia nla --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples NGC --stats mom2 peaks --ia nla --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples DESY6 --stats mom2 peaks --ia halo --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples BFD --stats mom2 peaks --ia halo --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples SGC --stats mom2 peaks --ia halo --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples NGC --stats mom2 peaks --ia halo --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples DESY6 --stats mom2 pdf --ia nla --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples BFD --stats mom2 pdf --ia nla --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples SGC --stats mom2 pdf --ia nla --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples NGC --stats mom2 pdf --ia nla --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples DESY6 --stats mom2 pdf --ia halo --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples BFD --stats mom2 pdf --ia halo --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples SGC --stats mom2 pdf --ia halo --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples NGC --stats mom2 pdf --ia halo --method mse_joint --targets nuis --pca 96

@@ -1,0 +1,30 @@
+$PY -u infer_nuis.py --comp DESY6__minkowski__nla__mse_joint__nuis__pca96 --ia nla --K 2 --threads 4 --name DESY6__minkowski__nla
+$PY -u infer_nuis.py --comp BFD__minkowski__nla__mse_joint__nuis__pca96 --ia nla --K 2 --threads 4 --name BFD__minkowski__nla
+$PY -u infer_nuis.py --comp SGC__minkowski__nla__mse_joint__nuis__pca96 --ia nla --K 2 --threads 4 --name SGC__minkowski__nla
+$PY -u infer_nuis.py --comp NGC__minkowski__nla__mse_joint__nuis__pca96 --ia nla --K 2 --threads 4 --name NGC__minkowski__nla
+$PY -u infer_nuis.py --comp DESY6__minkowski__nla__mse_joint__nuis__pca96 BFD__minkowski__nla__mse_joint__nuis__pca96 SGC__minkowski__nla__mse_joint__nuis__pca96 NGC__minkowski__nla__mse_joint__nuis__pca96 --ia nla --K 2 --threads 4 --name J4sep__minkowski__nla
+$PY -u infer_nuis.py --comp DESY6__minkowski__halo__mse_joint__nuis__pca96 --ia halo --K 2 --threads 4 --name DESY6__minkowski__halo
+$PY -u infer_nuis.py --comp BFD__minkowski__halo__mse_joint__nuis__pca96 --ia halo --K 2 --threads 4 --name BFD__minkowski__halo
+$PY -u infer_nuis.py --comp SGC__minkowski__halo__mse_joint__nuis__pca96 --ia halo --K 2 --threads 4 --name SGC__minkowski__halo
+$PY -u infer_nuis.py --comp NGC__minkowski__halo__mse_joint__nuis__pca96 --ia halo --K 2 --threads 4 --name NGC__minkowski__halo
+$PY -u infer_nuis.py --comp DESY6__minkowski__halo__mse_joint__nuis__pca96 BFD__minkowski__halo__mse_joint__nuis__pca96 SGC__minkowski__halo__mse_joint__nuis__pca96 NGC__minkowski__halo__mse_joint__nuis__pca96 --ia halo --K 2 --threads 4 --name J4sep__minkowski__halo
+$PY -u infer_nuis.py --comp DESY6__minkowski__mixed__mse_joint__nuis__pca96 --ia mixed --K 2 --threads 4 --name DESY6__minkowski__mixed
+$PY -u infer_nuis.py --comp BFD__minkowski__mixed__mse_joint__nuis__pca96 --ia mixed --K 2 --threads 4 --name BFD__minkowski__mixed
+$PY -u infer_nuis.py --comp SGC__minkowski__mixed__mse_joint__nuis__pca96 --ia mixed --K 2 --threads 4 --name SGC__minkowski__mixed
+$PY -u infer_nuis.py --comp NGC__minkowski__mixed__mse_joint__nuis__pca96 --ia mixed --K 2 --threads 4 --name NGC__minkowski__mixed
+$PY -u infer_nuis.py --comp DESY6__minkowski__mixed__mse_joint__nuis__pca96 BFD__minkowski__mixed__mse_joint__nuis__pca96 SGC__minkowski__mixed__mse_joint__nuis__pca96 NGC__minkowski__mixed__mse_joint__nuis__pca96 --ia mixed --K 2 --threads 4 --name J4sep__minkowski__mixed
+$PY -u infer_nuis.py --comp DESY6__mom2+minkowski__nla__mse_joint__nuis__pca96 --ia nla --K 2 --threads 4 --name DESY6__mom2+minkowski__nla
+$PY -u infer_nuis.py --comp BFD__mom2+minkowski__nla__mse_joint__nuis__pca96 --ia nla --K 2 --threads 4 --name BFD__mom2+minkowski__nla
+$PY -u infer_nuis.py --comp SGC__mom2+minkowski__nla__mse_joint__nuis__pca96 --ia nla --K 2 --threads 4 --name SGC__mom2+minkowski__nla
+$PY -u infer_nuis.py --comp NGC__mom2+minkowski__nla__mse_joint__nuis__pca96 --ia nla --K 2 --threads 4 --name NGC__mom2+minkowski__nla
+$PY -u infer_nuis.py --comp DESY6__mom2+minkowski__nla__mse_joint__nuis__pca96 BFD__mom2+minkowski__nla__mse_joint__nuis__pca96 SGC__mom2+minkowski__nla__mse_joint__nuis__pca96 NGC__mom2+minkowski__nla__mse_joint__nuis__pca96 --ia nla --K 2 --threads 4 --name J4sep__mom2+minkowski__nla
+$PY -u infer_nuis.py --comp DESY6__mom2+minkowski__halo__mse_joint__nuis__pca96 --ia halo --K 2 --threads 4 --name DESY6__mom2+minkowski__halo
+$PY -u infer_nuis.py --comp BFD__mom2+minkowski__halo__mse_joint__nuis__pca96 --ia halo --K 2 --threads 4 --name BFD__mom2+minkowski__halo
+$PY -u infer_nuis.py --comp SGC__mom2+minkowski__halo__mse_joint__nuis__pca96 --ia halo --K 2 --threads 4 --name SGC__mom2+minkowski__halo
+$PY -u infer_nuis.py --comp NGC__mom2+minkowski__halo__mse_joint__nuis__pca96 --ia halo --K 2 --threads 4 --name NGC__mom2+minkowski__halo
+$PY -u infer_nuis.py --comp DESY6__mom2+minkowski__halo__mse_joint__nuis__pca96 BFD__mom2+minkowski__halo__mse_joint__nuis__pca96 SGC__mom2+minkowski__halo__mse_joint__nuis__pca96 NGC__mom2+minkowski__halo__mse_joint__nuis__pca96 --ia halo --K 2 --threads 4 --name J4sep__mom2+minkowski__halo
+$PY -u infer_nuis.py --comp DESY6__mom2+minkowski__mixed__mse_joint__nuis__pca96 --ia mixed --K 2 --threads 4 --name DESY6__mom2+minkowski__mixed
+$PY -u infer_nuis.py --comp BFD__mom2+minkowski__mixed__mse_joint__nuis__pca96 --ia mixed --K 2 --threads 4 --name BFD__mom2+minkowski__mixed
+$PY -u infer_nuis.py --comp SGC__mom2+minkowski__mixed__mse_joint__nuis__pca96 --ia mixed --K 2 --threads 4 --name SGC__mom2+minkowski__mixed
+$PY -u infer_nuis.py --comp NGC__mom2+minkowski__mixed__mse_joint__nuis__pca96 --ia mixed --K 2 --threads 4 --name NGC__mom2+minkowski__mixed
+$PY -u infer_nuis.py --comp DESY6__mom2+minkowski__mixed__mse_joint__nuis__pca96 BFD__mom2+minkowski__mixed__mse_joint__nuis__pca96 SGC__mom2+minkowski__mixed__mse_joint__nuis__pca96 NGC__mom2+minkowski__mixed__mse_joint__nuis__pca96 --ia mixed --K 2 --threads 4 --name J4sep__mom2+minkowski__mixed
