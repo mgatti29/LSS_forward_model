@@ -26,7 +26,7 @@ Seeds are stable hashes of (simulation id, purpose, b, r, sample), so a re-run r
 
 usage: make_mocks.py SIM [--out DIR] [--models halo nla] [--samples DESY6 BFD NGC SGC] [--baryons 0 1]
                          [--rots 0 1 2 3] [--halo-catalog PATH] [--fof-tar PATH] [--make-baryons]
-                         [--no-kappa-cmb] [--cleanup]
+                         [--no-kappa-cmb] [--cleanup] [--sc-noise-norm ...] [--sc-priors ...] [--decade-fd-mask]
 """
 import argparse
 import copy
@@ -57,6 +57,7 @@ from LSS_forward_model.maps import (apply_nz_shifts_and_build_shells, build_shel
                                     load_and_baryonify_gower_st_shells, load_or_save_updated_params,
                                     make_kappa_cmb)
 from LSS_forward_model.source_clustering import fracdet_map, load_SC_calibration       # noqa: E402
+import footprint_cut                                                                    # noqa: E402
 
 NSIDE = 1024
 Z_MAX_IA = 2.0
@@ -100,11 +101,16 @@ def load_or_draw(path, draw):
 # ------------------------------------------------------------------------------------------------------------
 
 class Sample:
-    def __init__(self, name):
+    def __init__(self, name, fd_mask=None):
         self.name = name
         self.cfg = SAMPLES_CFG['samples'][name]
         self.is_bfd = name == 'BFD'
         self.cats = np.load(large_input(self.cfg['catalogue']['large_inputs']), allow_pickle=True).item()
+        self.fd_mask = fd_mask           # optional permanent footprint cut (DECADE C0.3, footprint_cut.py; default None)
+        if fd_mask is not None:
+            self.cats, cut = footprint_cut.cut_catalogue(self.cats, fd_mask)
+            log(f'{name}: footprint cut {fd_mask}: removed ' +
+                ', '.join(f"{v['n_removed']:,}/{v['n_before']:,}" for v in cut['bins'].values()) + ' objects per bin')
         self.ntomo = len(self.cats)
         self._footprints = {}
         self.sc = load_SC_calibration(HERE/self.cfg['sc_calibration'])
@@ -285,8 +291,14 @@ def make_mock(sample, model, ia, halo_IA, sims_parameters, nuisance, zeff, ngal,
     if sc_noise_norm == 'lpor':                          # observed-SC removal product (sc_priors_lpor.json)
         if sample.name not in SC_CFG.get('sc_removal', {}):
             raise ValueError(f"sc_noise_norm='lpor' is not validated for {sample.name} (no sc_removal product)")
+        need = SC_CFG.get('decade_fd_mask', {}).get(sample.name)     # products built on a cut footprint
+        if need is not None and str(need) != str(sample.fd_mask):
+            raise ValueError(f"sc_noise_norm='lpor' for {sample.name} uses a product built on the footprint cut {need}: "
+                             f"run with --decade-fd-mask (current cut: {sample.fd_mask})")
         kwargs['sc_removal'] = SC_CFG['sc_removal'][sample.name]
         p['sc_removal'] = SC_CFG['sc_removal'][sample.name]
+    if sample.fd_mask is not None:                       # optional footprint cut (default: no key, unchanged)
+        p['decade_fd_mask'] = str(sample.fd_mask)
     if model == 'halo':                                  # local IA cap, per-pixel self term (config ia_cap)
         cap = IA_CFG['halo']['ia_cap']
         kwargs.update(ia_cap_alpha=cap['alpha'])
@@ -378,6 +390,10 @@ def main():
                          'the BFD count estimator; calibrated is invalid for BFD count).  Use a separate --out.')
     ap.add_argument('--sc-priors', type=Path, help="SC prior / product config (default config/sc_priors.json; "
                     "'lpor' needs config/sc_priors_lpor.json, used automatically with --sc-noise-norm lpor)")
+    ap.add_argument('--decade-fd-mask', action='store_true',
+                    help='DECADE NGC/SGC: remove the galaxies of the data-frame pixels with DR3 fracdet < 0.3 '
+                         '(config/decade_fd_mask.json, footprint_cut.py; option C0.3 under validation, default off; '
+                         'the data maps must be made with make_data_maps.py --decade-fd-mask).  Use a separate --out.')
     args = ap.parse_args()
     global SC_CFG
     if args.sc_priors or args.sc_noise_norm == 'lpor':
@@ -418,7 +434,8 @@ def main():
 
     # samples ------------------------------------------------------------------------------------------------
     t0 = time.time()
-    samples = {name: Sample(name) for name in args.samples}
+    fd_masks = footprint_cut.mask_paths() if args.decade_fd_mask else {}
+    samples = {name: Sample(name, fd_mask=fd_masks.get(name)) for name in args.samples}
     timings['load_samples'] = time.time() - t0
 
     # 2. mocks -----------------------------------------------------------------------------------------------
@@ -597,6 +614,8 @@ def main():
     done = dict(sim=str(sim), sim_id=sim_id, models=args.models, samples=args.samples, baryons=args.baryons,
                 rots=args.rots, rejections=rejections, timings=timings, git=git_hash(),
                 finished=time.strftime('%Y-%m-%d %H:%M:%S'))
+    if fd_masks:
+        done['decade_fd_mask'] = {s: str(fd_masks[s]) for s in args.samples if s in fd_masks}
     (out/'mocks_done.json').write_text(json.dumps(done, indent=1) + '\n')
     log('done', json.dumps(timings))
 

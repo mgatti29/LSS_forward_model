@@ -20,9 +20,13 @@ Shear convention: the mocks put g = -gamma(GLASS) on the sky; the catalogue (RA/
 catalogue convention of mdet).  Verified by validate_data.py (historical data vectors reproduced, positive
 lens-density x kappa_E, positive mdet x BFD).
 
-usage: make_data_maps.py OUT [--samples DESY6 BFD SGC NGC] [--compare-mock SIM_DIR]
+usage: make_data_maps.py OUT [--samples DESY6 BFD SGC NGC] [--compare-mock SIM_DIR] [--decade-fd-mask]
   --compare-mock: check that the data pixels equal the idx_ of SIM_DIR/mock_halo_b0_r0_<SAMPLE>.npy (rotation 0:
   simulation frame = data frame; BFD maps are in the catalogue frame at every rotation).
+  --decade-fd-mask: optional permanent DECADE low-coverage cut C0.3 (../footprint_cut.py, ../config/decade_fd_mask.json;
+  under validation, default off): NGC/SGC galaxies in data-frame pixels with DR3 fracdet < 0.3 are removed before the
+  maps are made, exactly as make_mocks.py --decade-fd-mask does for the mocks (use a separate OUT; the mocks to compare
+  with must have been made with the same option).  The mask is recorded in data_provenance['decade_fd_mask'].
 Needs the forward-model environment (bfd_utils imports pyccl); ~60 GB memory for BFD.
 """
 import argparse
@@ -30,6 +34,7 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -40,6 +45,8 @@ from LSS_forward_model.maps import convert_to_pix_coord
 
 HERE = Path(__file__).resolve().parent
 CONFIG = HERE.parent/'config'
+sys.path.insert(0, str(HERE.parent))
+import footprint_cut  # noqa: E402
 STAGE = Path(os.environ.get('DES_DECADE_INPUTS', '/global/cfs/cdirs/m5099/des_decade_run_inputs'))
 NSIDE, NMIN = 1024, 3
 DATA_SIGN = (-1.0, 1.0)          # (e1, e2) catalogue -> map convention of the mocks
@@ -97,7 +104,10 @@ def main():
     ap.add_argument('out')
     ap.add_argument('--samples', nargs='+', default=list(SAMPLES), choices=SAMPLES)
     ap.add_argument('--compare-mock')
+    ap.add_argument('--decade-fd-mask', action='store_true',
+                    help='remove the DECADE NGC/SGC pixels with DR3 fracdet < 0.3 (option C0.3, default off)')
     args = ap.parse_args()
+    fd_masks = footprint_cut.mask_paths() if args.decade_fd_mask else {}
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     samples = json.loads((CONFIG/'samples.json').read_text())['samples']
@@ -115,6 +125,9 @@ def main():
                     catalogue_source=json.loads((CONFIG/'large_inputs.json').read_text())['files'][key].get('source'),
                     nside=NSIDE, nest=False, frame='catalogue', sign=DATA_SIGN, code=code, script=Path(__file__).name,
                     date=time.strftime('%Y-%m-%d %H:%M:%S'))
+        if s in fd_masks:                       # optional footprint cut (C0.3): same galaxies as the mock maker
+            cats, cut = footprint_cut.cut_catalogue(cats, fd_masks[s])
+            prov['decade_fd_mask'] = cut
         if s == 'BFD':
             d, meta = bfd_bins(cats)
             prov.update(estimator='count: g = -(1/N) Rbar_code^-1 Q, N >= 3, global full-catalogue Rbar', nmin=NMIN,

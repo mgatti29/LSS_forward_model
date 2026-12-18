@@ -292,6 +292,13 @@ next to the outputs and never deletes anything.  Delete transferred mocks only f
    -Rbar^-1 sum Q / sum N) or `uniform`. With these weights the map-level operation equals the catalogue-level
    subtraction. The removed means are stored as `mean_shear/<OBS>:<bin>`; the weights enter the hash by content.
    Study: `tests/mean_shear_study.py`.
+   Optional DECADE footprint cut C0.3 (2026-12-18, proposal under validation, default off): `--decade-fd-mask`
+   removes the NGC/SGC galaxies of the data-frame pixels with DR3 fracdet < 0.3 (`../footprint_cut.py`,
+   `../config/decade_fd_mask.json`); the mocks must be made with `make_mocks.py --decade-fd-mask` (with
+   `--sc-noise-norm lpor` the C0.3 SC-removal products of `../config/sc_priors_lpor.json` require it). The
+   measurement itself is unchanged: the cut is carried by the stored pixels (`idx_`), and the mean-shear weights of a
+   kept pixel are unchanged. Test: `tests/validate_decade_fd_mask.py` (data cut = uncut map on the kept pixels; mock
+   pixels at rotation 0 = cut data pixels; no removed pixel at rotation 2).
 3. `tests/validate_data.py`: historical data vectors (`tests/config_historical_data.json`), sign (kappa_E x
    foreground density, mdet x BFD), labels/hashes against a mock output. All four catalogues are unblinded
    (user, 2026-12-05): no blinding step.
