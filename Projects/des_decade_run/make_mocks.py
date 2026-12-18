@@ -193,7 +193,10 @@ class Sample:
         else:
             out.update(dz=rng.normal(nzm['dz_mean'], nzm['dz_sigma']),
                        dm=1. + rng.normal(nzm['m_mean'], nzm['m_sigma']))
-        lo, hi = SC_CFG['bias_sc']['range']
+        if 'range_per_bin' in SC_CFG['bias_sc']:       # bin-dependent ranges (sc_priors_lpor.json)
+            lo, hi = np.asarray(SC_CFG['bias_sc']['range_per_bin'][self.name], dtype=float).T
+        else:
+            lo, hi = SC_CFG['bias_sc']['range']
         out['bias_sc'] = rng.uniform(lo, hi, self.ntomo)
         lo, hi = SC_CFG['bias_sc_slope']['range']
         out['bias_sc_slope'] = rng.uniform(lo, hi, self.ntomo)
@@ -279,6 +282,11 @@ def make_mock(sample, model, ia, halo_IA, sims_parameters, nuisance, zeff, ngal,
     if sc_noise_norm is not None:                        # optional SC noise normalisation (default: unchanged)
         kwargs['sc_noise_norm'] = sc_noise_norm
         p['sc_noise_norm'] = sc_noise_norm
+    if sc_noise_norm == 'lpor':                          # observed-SC removal product (sc_priors_lpor.json)
+        if sample.name not in SC_CFG.get('sc_removal', {}):
+            raise ValueError(f"sc_noise_norm='lpor' is not validated for {sample.name} (no sc_removal product)")
+        kwargs['sc_removal'] = SC_CFG['sc_removal'][sample.name]
+        p['sc_removal'] = SC_CFG['sc_removal'][sample.name]
     if model == 'halo':                                  # local IA cap, per-pixel self term (config ia_cap)
         cap = IA_CFG['halo']['ia_cap']
         kwargs.update(ia_cap_alpha=cap['alpha'])
@@ -365,10 +373,15 @@ def main():
     ap.add_argument('--no-kappa-cmb', action='store_true')
     ap.add_argument('--cleanup', action='store_true', help='delete extracted FoF files and the IA halo lightcone')
     ap.add_argument('--nproc', type=int, help='processes for the forked pools (default: cores of this task)')
-    ap.add_argument('--sc-noise-norm', choices=['calibrated', 'analytic', 'analytic_m4'],
+    ap.add_argument('--sc-noise-norm', choices=['calibrated', 'analytic', 'analytic_m4', 'lpor'],
                     help='SC noise normalisation (default: unchanged, i.e. calibrated for mdet/DECADE and analytic for '
                          'the BFD count estimator; calibrated is invalid for BFD count).  Use a separate --out.')
+    ap.add_argument('--sc-priors', type=Path, help="SC prior / product config (default config/sc_priors.json; "
+                    "'lpor' needs config/sc_priors_lpor.json, used automatically with --sc-noise-norm lpor)")
     args = ap.parse_args()
+    global SC_CFG
+    if args.sc_priors or args.sc_noise_norm == 'lpor':
+        SC_CFG = json.loads((args.sc_priors or CONFIG/'sc_priors_lpor.json').read_text())
 
     global NPROC
     NPROC = args.nproc or NPROC

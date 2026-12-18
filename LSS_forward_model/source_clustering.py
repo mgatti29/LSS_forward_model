@@ -225,7 +225,7 @@ SC_KEYS = ['corr_variance', 'coeff_kurtosis', 'A_corr']
 # weak-lensing/source-clustering/unified-noise-normalisation.
 # ------------------------------------------------------------------------------------------------------------
 
-SC_NOISE_NORMS = ('calibrated', 'analytic', 'analytic_m4')
+SC_NOISE_NORMS = ('calibrated', 'analytic', 'analytic_m4', 'lpor')
 
 
 def weighted_noise_moments(pix, w, e1, e2, npix):
@@ -473,3 +473,89 @@ def evaluate_SC_correction(fit, b, s=0.):
             term *= values.get(name, 0.)**power
         value += term
     return value
+
+
+# -------------------------------------------------------------------------------------------------------------------
+# Observed-SC removal + simulated-SC injection ('lpor' prescription, 2026-12-18; Projects/sc_noise_unified)
+#
+#   noise(p) = sqrt(c_t r(p)) n(p),   r(p) = [h_c(mu D) / h_c(mu)](p) / r_hat(p)
+#
+# n = rotated observed shape noise (it carries the OBSERVED source clustering), r_hat = h_c(mu (1 + delta_hat)) / h_c(mu)
+# the observed-SC modulation estimated once from the data counts (leave-one-pixel-out selection-aware Wiener
+# reconstruction with leave-one-out rescaling, LPO-r), mu = selection-aware expected count per pixel (fracdet x NN
+# selection), D the simulated projected source density of the mock (any cosmology / density field), h_c(x) =
+# E[1/N | N >= c] (c = 1 mdet, 3 BFD count estimator) and c_t the analytic per-realisation variance normalisation
+# (sum of the expected noise variance equal to the rotated data's; no kurtosis matching).  The data-derived products
+# (mu, r_hat) are precomputed once per sample (load_sc_removal); nothing is reconstructed or calibrated per mock.
+# -------------------------------------------------------------------------------------------------------------------
+_hc_x = np.exp(np.linspace(np.log(1e-3), np.log(300.), 3000))
+_hc_tables = {}
+_sc_removal_cache = {}
+SC_REMOVAL_D_MIN = 0.05            # floor of the projected density D (negative/near-zero weights; validation: 'modH')
+
+
+def expected_inverse_count_truncated(x, c=1):
+    """
+    h_c(x) = E[1/N | N >= c] for N ~ Poisson(x) (tabulated log-log for x <= 300, large-mean expansion above).
+
+    c = 1 is expected_inverse_count on a finer table (relative difference < 1e-4); c = 3 is the BFD count estimator
+    (fixed mask N >= 3).
+    """
+    c = int(c)
+    if c not in _hc_tables:
+        tab = np.zeros(len(_hc_x))
+        for i, xx in enumerate(_hc_x):
+            n = np.arange(1, int(xx + 20*np.sqrt(xx) + 60))
+            p = np.exp(n*np.log(xx) - gammaln(n + 1) - xx)
+            k = n >= c
+            tab[i] = np.sum(p[k]/n[k])/np.sum(p[k]) if np.sum(p[k]) > 0 else 1./c
+        _hc_tables[c] = tab
+    tab = _hc_tables[c]
+    x = np.asarray(x, dtype=float)
+    h = np.exp(np.interp(np.log(np.clip(x, _hc_x[0], _hc_x[-1])), np.log(_hc_x), np.log(tab)))
+    big = x > _hc_x[-1]
+    if np.any(big):
+        e = lambda v: (1 + 1/v + 2/v**2)/v
+        h[big] = e(x[big])*tab[-1]/e(_hc_x[-1])
+    return h
+
+
+def load_sc_removal(path):
+    """
+    Precomputed observed-SC removal product of one sample (Projects/sc_noise_unified/production/make_sc_removal.py),
+    cached per path: dict with nside, c (Poisson truncation), meta (provenance) and per bin t the sorted data-frame
+    RING pixels idx[t] and float32 mu[t], rhat[t] on them.
+    """
+    path = str(path)
+    if path not in _sc_removal_cache:
+        z = np.load(path, allow_pickle=False)
+        ntomo = int(z['ntomo'])
+        out = {'nside': int(z['nside']), 'c': int(z['c']), 'meta': str(z['meta']), 'path': path,
+               'idx': [z[f'idx_{t}'] for t in range(ntomo)], 'mu': [z[f'mu_{t}'] for t in range(ntomo)],
+               'rhat': [z[f'rhat_{t}'] for t in range(ntomo)]}
+        for t in range(ntomo):
+            if np.any(np.diff(out['idx'][t]) <= 0):
+                raise ValueError(f'{path}: idx_{t} must be strictly increasing')
+            if not (np.all(np.isfinite(out['mu'][t])) and np.all(out['mu'][t] > 0) and
+                    np.all(np.isfinite(out['rhat'][t])) and np.all(out['rhat'][t] > 0)):
+                raise ValueError(f'{path}: mu_{t} / rhat_{t} must be finite and positive')
+        _sc_removal_cache[path] = out
+    return _sc_removal_cache[path]
+
+
+def sc_removal_lookup(prod, tomo, pix):
+    """(mu, rhat) at the data-frame pixels pix of bin tomo; every pixel must belong to the product footprint."""
+    idx = prod['idx'][tomo]
+    j = np.searchsorted(idx, pix)
+    j = np.clip(j, 0, len(idx) - 1)
+    bad = idx[j] != pix
+    if np.any(bad):
+        raise ValueError(f"{np.sum(bad)} pixels of bin {tomo} are outside the SC-removal footprint "
+                         f"({prod['path']}); was the product built from this catalogue?")
+    return prod['mu'][tomo][j].astype(float), prod['rhat'][tomo][j].astype(float)
+
+
+def sc_removal_modulation(d, mu, rhat, c=1, d_min=SC_REMOVAL_D_MIN):
+    """r = h_c(mu max(D, d_min)) / h_c(mu) / r_hat: simulated-SC modulation over the removed observed one."""
+    d = np.maximum(np.asarray(d, dtype=float), d_min)
+    return expected_inverse_count_truncated(mu*d, c)/expected_inverse_count_truncated(mu, c)/rhat

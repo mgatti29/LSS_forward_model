@@ -17,7 +17,7 @@ if str(REPO_ROOT) not in sys.path:
 import healpy as hp
 import pyccl as ccl
 from .maps import F_nla, F_TT, convert_to_pix_coord, rotate_and_rebin, rotation_mirrors
-from .source_clustering import (analytic_noise_normalisation, evaluate_SC_correction, expected_counts_map,
+from .source_clustering import (load_sc_removal, sc_removal_modulation, SC_REMOVAL_D_MIN, analytic_noise_normalisation, evaluate_SC_correction, expected_counts_map,
                                 fracdet_map, noise_modulation, shell_bias)
 
 
@@ -603,7 +603,7 @@ def make_bfd_map_count(cat, Rbar_code, nside=1024, random_rotate=False, rotate_s
 def _count_estimator_bin(cat, Rbar_code, g1_map, g2_map, d_map, h1_map, h2_map, numerator_sq, lam_map, dm,
                          include_SC, noise_model, ia_on, ia_cap_alpha, ia_self_nside, nside, nmin,
                          random_rotate, rotate_selection, rng, do_noise, do_data, decompose_shear,
-                         sc_noise_norm='analytic'):
+                         sc_noise_norm='analytic', sc_removal=None):
     """One tomographic bin of make_BFD_sample(estimator='count') (REPORT.md sections 3.2 and 6):
 
         e_mock = dm (gamma + s_cap gamma_IA) + sqrt(s2_p) alpha_p n_p,
@@ -620,8 +620,9 @@ def _count_estimator_bin(cat, Rbar_code, g1_map, g2_map, d_map, h1_map, h2_map, 
     cR = 0.5 * np.sum(Rinv_lib**2)
 
     rng_sim = np.random.default_rng(rng.integers(0, 2**32 - 1))
-    if sc_noise_norm not in ('analytic', 'analytic_m4'):
-        raise ValueError("estimator='count': sc_noise_norm must be 'analytic' (default) or 'analytic_m4'")
+    if sc_noise_norm not in ('analytic', 'analytic_m4', 'lpor'):
+        raise ValueError("estimator='count': sc_noise_norm must be 'analytic' (default), 'analytic_m4' or 'lpor'")
+    lpor = include_SC and sc_noise_norm == 'lpor'
     m4 = include_SC and sc_noise_norm == 'analytic_m4'
     sc_norm_info = None
     res = make_bfd_map_count(cat, Rbar_code, nside=nside, random_rotate=random_rotate,
@@ -642,9 +643,18 @@ def _count_estimator_bin(cat, Rbar_code, g1_map, g2_map, d_map, h1_map, h2_map, 
     if include_SC:
         if noise_model != "poisson":
             raise ValueError("estimator='count' supports noise_model='poisson' only")
-        good = mask & np.isfinite(d_map) & (d_map > 0.0) & (lam_map > 0.0)
         s2[:] = 0.0
-        s2[good] = noise_modulation(d_map[good], lam_map[good], "poisson")
+        if lpor:
+            # observed-SC removal + simulated-SC injection: the products live on the catalogue (data) frame pixels
+            # of the BFD maps; every observed pixel must be covered
+            mu_t, rhat_t = sc_removal
+            good = mask & np.isfinite(d_map)
+            if np.any(good & ~(rhat_t > 0)):
+                raise ValueError("sc_removal product does not cover every observed BFD pixel")
+            s2[good] = sc_removal_modulation(d_map[good], mu_t[good], rhat_t[good], c=nmin)
+        else:
+            good = mask & np.isfinite(d_map) & (d_map > 0.0) & (lam_map > 0.0)
+            s2[good] = noise_modulation(d_map[good], lam_map[good], "poisson")
         cv = float(np.sum((s2 * v)[mask]) / np.sum(v[mask]))
         if m4:
             F2, sc_norm_info = analytic_noise_normalisation(s2[mask], 2*v[mask], m2_bfd[mask], method='analytic_m4')
@@ -772,6 +782,7 @@ def make_BFD_sample(
     ia_over_D=True,
     nla_over_D=False,
     sc_noise_norm=None,
+    sc_removal=None,
 ):
     """
     BFD analogue of make_WL_sample.
@@ -837,7 +848,11 @@ def make_BFD_sample(
     sc_noise_norm: SC noise normalisation of the count estimator: None/'analytic' (default, unchanged: s2 = r / c_v,
         exact per realisation) or 'analytic_m4' (optional, not default: s2 = r c m1^gamma, also matching the expected
         sum of |e|^4 of the rotated data; Projects/sc_noise_unified).  The random draws are the same for both.  The
-        'ml' estimator keeps the calibrated rescaling.
+        'ml' estimator keeps the calibrated rescaling.  'lpor' (count estimator): observed-SC removal + simulated-SC
+        injection, s2 = [h_3(mu D)/h_3(mu)] / r_hat / c_v with mu and r_hat (LPO-r reconstruction of the data counts)
+        from the precomputed product sc_removal (path or source_clustering.load_sc_removal dict, catalogue-frame
+        pixels); D floored at SC_REMOVAL_D_MIN = 0.05 in the signal denominator and the noise
+        (Projects/sc_noise_unified, 2026-12-18).
     """
 
     if rng is None:
@@ -872,7 +887,15 @@ def make_BFD_sample(
         if compact_savings or minimal_output:
             raise ValueError("estimator='count' returns full maps (compact_savings/minimal_output not supported)")
         SC_corrections = None
-    elif sc_noise_norm not in (None, "calibrated"):
+    if estimator == "count" and include_SC and sc_noise_norm == "lpor":
+        if sc_removal is None:
+            raise ValueError("sc_noise_norm='lpor' needs sc_removal (precomputed observed-SC removal product)")
+        sc_removal = load_sc_removal(sc_removal) if isinstance(sc_removal, str) else sc_removal
+        if sc_removal["nside"] != nside_maps or len(sc_removal["idx"]) != n_tomo:
+            raise ValueError("sc_removal product does not match nside_maps / the number of bins")
+        if sc_removal["c"] != nmin:
+            raise ValueError("sc_removal product truncation c differs from nmin")
+    if estimator != "count" and sc_noise_norm not in (None, "calibrated"):
         raise ValueError("estimator='ml' uses the calibrated SC noise rescaling only (sc_noise_norm None/'calibrated')")
     if IA_model not in ("NLA", "deltaNLA", "halo"):
         raise ValueError("IA_model must be 'NLA', 'deltaNLA' or 'halo'")
@@ -1004,7 +1027,7 @@ def make_BFD_sample(
         return map_out, count_out, pix_cat, pix_sim
 
     # expected number of real objects per pixel (Poisson noise model), catalogue frame
-    if include_SC and noise_model == "poisson" and lam_maps is None:
+    if include_SC and noise_model == "poisson" and lam_maps is None and sc_noise_norm != "lpor":
         lam_maps = bfd_expected_counts(cats_BFD, nside_maps)
 
     maps_sim = dict()
@@ -1024,6 +1047,8 @@ def make_BFD_sample(
         # the BFD maps are built (without it E -> (E - iB) e^{-4 i phi_l}: half of the E power goes to B)
         g2_map *= mirror_sign
 
+        if estimator == "count" and include_SC and sc_noise_norm == "lpor":
+            d_map = np.where(n_obj_map > 0, np.maximum(d_map, SC_REMOVAL_D_MIN), d_map)
         good_d = np.isfinite(d_map) & (d_map > 0.0)
 
         # Poisson model: source-weighted mean shear, sum_i n_i (1 + b delta_i) gamma_i / D (as make_WL_sample)
@@ -1059,13 +1084,18 @@ def make_BFD_sample(
             if ia_on:
                 nsq, _, _, _ = project_map_to_bfd_footprint(cat_this, halo_IA["numerator_sq"][tomo] * ia_inv_D**2,
                                                             pix_cat=pix_cat, pix_sim=pix_sim)
-            lam_t = lam_maps[tomo] if (include_SC and noise_model == "poisson") else None
+            lam_t = lam_maps[tomo] if (include_SC and noise_model == "poisson" and lam_maps is not None) else None
+            rem_t = None
+            if include_SC and sc_noise_norm == "lpor":
+                rem_t = (np.zeros(npix), np.zeros(npix))
+                rem_t[0][sc_removal["idx"][tomo]] = sc_removal["mu"][tomo]
+                rem_t[1][sc_removal["idx"][tomo]] = sc_removal["rhat"][tomo]
             maps_this = _count_estimator_bin(
                 cat_this, Rbar[tomo], g1_map, g2_map, d_map,
                 h1_map if IA_model == "halo" else None, h2_map if IA_model == "halo" else None, nsq, lam_t,
                 dm[tomo], include_SC, noise_model, ia_on, ia_cap_alpha, ia_self_nside, nside_maps, nmin,
                 random_rotate, rotate_selection, rng, do_noise, do_data, decompose_shear,
-                sc_noise_norm=sc_noise_norm or 'analytic')
+                sc_noise_norm=sc_noise_norm or 'analytic', sc_removal=rem_t)
             maps_this.update(n_obj_map=n_obj_map, pix_cat=pix_cat, pix_sim=pix_sim)
             maps_sim[tomo] = maps_this
             continue
