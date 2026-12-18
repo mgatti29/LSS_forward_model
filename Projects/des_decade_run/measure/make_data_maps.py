@@ -20,13 +20,14 @@ Shear convention: the mocks put g = -gamma(GLASS) on the sky; the catalogue (RA/
 catalogue convention of mdet).  Verified by validate_data.py (historical data vectors reproduced, positive
 lens-density x kappa_E, positive mdet x BFD).
 
-usage: make_data_maps.py OUT [--samples DESY6 BFD SGC NGC] [--compare-mock SIM_DIR] [--decade-fd-mask]
+usage: make_data_maps.py OUT [--samples DESY6 BFD SGC NGC] [--compare-mock SIM_DIR] [--no-decade-fd-mask]
   --compare-mock: check that the data pixels equal the idx_ of SIM_DIR/mock_halo_b0_r0_<SAMPLE>.npy (rotation 0:
   simulation frame = data frame; BFD maps are in the catalogue frame at every rotation).
-  --decade-fd-mask: optional permanent DECADE low-coverage cut C0.3 (../footprint_cut.py, ../config/decade_fd_mask.json;
-  under validation, default off): NGC/SGC galaxies in data-frame pixels with DR3 fracdet < 0.3 are removed before the
-  maps are made, exactly as make_mocks.py --decade-fd-mask does for the mocks (use a separate OUT; the mocks to compare
-  with must have been made with the same option).  The mask is recorded in data_provenance['decade_fd_mask'].
+  DECADE footprint: the permanent low-coverage cut C0.3 (../footprint_cut.py, ../config/decade_fd_mask.json; production
+  default since 2026-12-18): NGC/SGC galaxies in data-frame pixels with DR3 fracdet < 0.3 are removed before the maps
+  are made, exactly as make_mocks.py does for the production mocks.  --no-decade-fd-mask: historical uncut footprint
+  (des_decade_v0.3 data maps; compare with historical mocks only).  The mask (path, sha256, per-bin galaxy counts) is
+  recorded in data_provenance['decade_fd_mask']; use a separate OUT per footprint.
 Needs the forward-model environment (bfd_utils imports pyccl); ~60 GB memory for BFD.
 """
 import argparse
@@ -104,8 +105,9 @@ def main():
     ap.add_argument('out')
     ap.add_argument('--samples', nargs='+', default=list(SAMPLES), choices=SAMPLES)
     ap.add_argument('--compare-mock')
-    ap.add_argument('--decade-fd-mask', action='store_true',
-                    help='remove the DECADE NGC/SGC pixels with DR3 fracdet < 0.3 (option C0.3, default off)')
+    ap.add_argument('--decade-fd-mask', action=argparse.BooleanOptionalAction, default=True,
+                    help='remove the DECADE NGC/SGC pixels with DR3 fracdet < 0.3 (C0.3, default on; '
+                         '--no-decade-fd-mask: historical uncut footprint)')
     args = ap.parse_args()
     fd_masks = footprint_cut.mask_paths() if args.decade_fd_mask else {}
     out = Path(args.out)

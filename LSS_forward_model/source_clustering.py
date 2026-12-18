@@ -531,6 +531,7 @@ def load_sc_removal(path):
         z = np.load(path, allow_pickle=False)
         ntomo = int(z['ntomo'])
         out = {'nside': int(z['nside']), 'c': int(z['c']), 'meta': str(z['meta']), 'path': path,
+               'version': str(z['version']) if 'version' in z.files else 'v1',
                'idx': [z[f'idx_{t}'] for t in range(ntomo)], 'mu': [z[f'mu_{t}'] for t in range(ntomo)],
                'rhat': [z[f'rhat_{t}'] for t in range(ntomo)]}
         for t in range(ntomo):
@@ -553,6 +554,26 @@ def sc_removal_lookup(prod, tomo, pix):
         raise ValueError(f"{np.sum(bad)} pixels of bin {tomo} are outside the SC-removal footprint "
                          f"({prod['path']}); was the product built from this catalogue?")
     return prod['mu'][tomo][j].astype(float), prod['rhat'][tomo][j].astype(float)
+
+
+def sc_removal_attach(prod, cats, nside):
+    """
+    Per-galaxy (mu, rhat) of a catalogue, looked up ONCE (data-derived, independent of the mock): returns a shallow
+    copy of the product dict with 'gal' = [(mu_t, rhat_t) float32 per galaxy of cats[t]] and 'gal_n' (catalogue
+    lengths, checked by make_WL_sample).  The data-frame pixel is the one make_WL_sample uses (NSIDE 2 nside rebinned
+    to nside, rot 0).  Without it make_WL_sample does the same lookup per call (identical result).
+    """
+    from .maps import convert_to_pix_coord, rotate_and_rebin
+    prod = load_sc_removal(prod) if isinstance(prod, str) else prod
+    if prod['nside'] != nside:
+        raise ValueError('sc_removal product does not match nside')
+    gal, n = [], []
+    for t in range(len(prod['idx'])):
+        pix0 = rotate_and_rebin(convert_to_pix_coord(cats[t]['ra'], cats[t]['dec'], nside=nside*2), nside, 0, delta_=0)
+        mu, rh = sc_removal_lookup(prod, t, pix0)
+        gal.append((mu.astype(np.float32), rh.astype(np.float32)))
+        n.append(len(pix0))
+    return dict(prod, gal=gal, gal_n=n)
 
 
 def sc_removal_modulation(d, mu, rhat, c=1, d_min=SC_REMOVAL_D_MIN):

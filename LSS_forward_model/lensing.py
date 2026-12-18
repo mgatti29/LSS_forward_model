@@ -393,10 +393,16 @@ def make_WL_sample(ngal_glass, zeff_glass, cosmo_bundle, sims_parameters, nside_
         else:
             if lpor:
                 # data-frame pixel of each galaxy (rot = 0): the observed products are attached to the galaxies
-                pix0 = rotate_and_rebin(convert_to_pix_coord(cats_Euclid[tomo]['ra'], cats_Euclid[tomo]['dec'],
-                                                             nside=nside_maps*2), nside_maps, 0, delta_=0)
-                mu_gal, rhat_gal = sc_removal_lookup(sc_removal, tomo, pix0)
-                del pix0
+                if 'gal' in sc_removal:          # per-galaxy lookup precomputed once (sc_removal_attach)
+                    if sc_removal['gal_n'][tomo] != len(cats_Euclid[tomo]['ra']):
+                        raise ValueError('sc_removal: precomputed galaxy lookup does not match the catalogue')
+                    mu_gal = sc_removal['gal'][tomo][0].astype(float)
+                    rhat_gal = sc_removal['gal'][tomo][1].astype(float)
+                else:
+                    pix0 = rotate_and_rebin(convert_to_pix_coord(cats_Euclid[tomo]['ra'], cats_Euclid[tomo]['dec'],
+                                                                 nside=nside_maps*2), nside_maps, 0, delta_=0)
+                    mu_gal, rhat_gal = sc_removal_lookup(sc_removal, tomo, pix0)
+                    del pix0
                 d_gal = np.maximum(d_gal, SC_REMOVAL_D_MIN)
                 r_gal = sc_removal_modulation(d_gal, mu_gal, rhat_gal, sc_removal['c'])
                 del mu_gal, rhat_gal

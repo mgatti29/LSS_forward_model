@@ -22,7 +22,9 @@ from pathlib import Path
 import numpy as np
 
 SAMPLES = ('DESY6', 'BFD', 'SGC', 'NGC')
-PER_SAMPLE = ('dm', 'dz', 'bias_sc', 'bias_sc_slope', 'ia_noise_fraction', 'idx_rel_nz')
+PER_SAMPLE = ('dm', 'dz', 'bias_sc', 'bias_sc_slope', 'ia_noise_fraction', 'idx_rel_nz',
+              # SC prescription lpor_v2 provenance (2026-12-18): per-sample product, footprint cut, prior box, c_t
+              'sc_removal', 'decade_fd_mask', 'decade_fd_mask_sha256', 'bias_sc_prior', 'sc_norm_c')
 STATS = ('moments', 'peaks', 'minkowski', 'pdf', 'cumulants')
 
 
