@@ -1,4 +1,29 @@
-# Intrinsic-alignment priors for the DES / DECADE / BFD mocks
+# Intrinsic-alignment and source-clustering priors for the DES / DECADE / BFD mocks
+
+## Source-clustering (SC) prior, production prescription lpor_v2 (adopted 2026-12-18, user decision)
+
+Machine-readable version: `config/sc_priors.json` (read by `make_mocks.py`; the per-mock box is saved in
+`sims_parameters['bias_sc_prior']`).  SC bias per bin b_t [1 + s_t (z - zbar_t)], drawn independently per bin and per
+sample; the same box for DES Y6 mdet, BFD, DECADE NGC and DECADE SGC:
+
+| bin | b_t prior | s_t prior |
+|---|---|---|
+| 1 | U[0.6, 1.8] | U[0.3, 0.8] |
+| 2 | U[0.7, 2.0] | U[0.3, 0.8] |
+| 3 | U[0.8, 2.6] | U[0.3, 0.8] |
+| 4 | U[1.0, 2.8] | U[0.3, 0.8] |
+
+Noise model of the prescription: observed SC removed from the rotated-noise maps with the precomputed LPO-r
+reconstruction products (`sc_removal_<S>[_fd03].npz`, v2: reconstruction bound of the fitted observed SC bias
+[0.8, 2.8]; fitted b per bin DES Y6 0.96/1.21/1.34/1.68, BFD 0.97/1.23/1.41/1.76, NGC 1.06/1.24/1.42/1.76, SGC
+1.07/1.29/1.52/1.93), simulated SC of the simulation's density injected, analytic per-realisation variance
+normalisation per bin, no kurtosis matching; DECADE on the C0.3 footprint (`config/decade_fd_mask.json`).
+Historical prescription (des_decade_v0.3, `config/sc_priors_historical.json`, `make_mocks.py --sc-prescription
+historical`): b_t ~ U[0.8, 1.7] for every bin (the range of the SC_v2 calibration grids), same s_t prior, calibrated
+noise rescaling.
+
+# Intrinsic-alignment priors
+
 
 Adopted 2026-11-06.  Machine-readable version: `config/ia_priors.json`.
 Tests and outputs (not in the repository): `/global/u2/m/mgatti/LSS_forward_model/Projects/des_decade_run/prior_tests/` (scripts) and `prior_tests/out/` (results).

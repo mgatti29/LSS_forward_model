@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""DECADE footprint cut C0.3 (--decade-fd-mask, footprint_cut.py) applied identically to data and mocks (2026-12-18).
+"""DECADE footprint cut C0.3 (footprint_cut.py; production default) applied identically to data and mocks (2026-12-18).
 
 For one DECADE sample:
-  1. data maps with and without the cut (make_data_maps.py, subprocess): the cut map = the uncut map restricted to the
-     kept pixels (same e1, e2, w_sum, n_source there), no removed pixel left;
+  1. data maps with (default) and without (--no-decade-fd-mask) the cut (make_data_maps.py, subprocess): the cut map
+     = the uncut map restricted to the kept pixels (same e1, e2, w_sum, n_source there), no removed pixel left;
   2. mocks with the cut (make_mocks.Sample(S, fd_mask) + make_mocks.make_mock, NLA, one noise seed) on the fiducial
-     test simulation: default SC noise path ('calibrated') at rotation 0, and sc_noise_norm='lpor' (C0.3 product,
-     sc_priors_lpor.json) at rotations 0 and 2: stored pixels at rotation 0 == cut data pixels per bin; rotation 2
-     pulled back to the data frame (summary_statistics.frame_pixels) has no pixel outside the kept area;
-  3. 'lpor' with the C0.3 product refuses an uncut sample (make_mock guard).
+     test simulation: historical SC noise path ('calibrated', sc_priors_historical.json) at rotation 0, and the
+     production prescription (sc_priors.json, lpor, C0.3 product attached by Sample.setup_sc) at rotations 0 and 2:
+     stored pixels at rotation 0 == cut data pixels per bin; rotation 2 pulled back to the data frame
+     (summary_statistics.frame_pixels) has no pixel outside the kept area;
+  3. the C0.3 'lpor' product refuses an uncut sample (Sample.setup_sc guard).
 usage: validate_decade_fd_mask.py SAMPLE OUT_DIR   (NERSC inputs; ~100 GB memory, ~15 min)"""
 import json
 import os
@@ -36,7 +37,7 @@ keep, info = footprint_cut.load_mask(MASK)
 res, ok = {'sample': S, 'mask': info['path'], 'mask_sha256': info['sha256']}, True
 
 # 1. data -------------------------------------------------------------------------------------------------------
-for tag, extra in (('full', []), ('cut', ['--decade-fd-mask'])):
+for tag, extra in (('full', ['--no-decade-fd-mask']), ('cut', [])):
     if not (OUT/f'data_{tag}'/f'data_{S}.npy').exists():
         subprocess.run([sys.executable, str(RUN/'measure/make_data_maps.py'), str(OUT/f'data_{tag}'), '--samples', S]
                        + extra, check=True)
@@ -53,7 +54,7 @@ for t in range(4):
                           cut_equals_full_on_kept=same)
     ok &= same and res['data'][t]['removed_left'] == 0
 res['data_provenance_mask'] = cut['data_provenance'].get('decade_fd_mask', {}).get('path')
-ok &= res['data_provenance_mask'] == MASK
+ok &= res['data_provenance_mask'] == str(MASK)
 print(json.dumps(res['data'], indent=1), flush=True)
 
 # 2. mocks ------------------------------------------------------------------------------------------------------
@@ -62,14 +63,17 @@ si = recover_shell_info(str(SIM/'z_values.txt'), max_z=49)
 fields = {'gamma': np.load(FIELDS/'gamma.npy', mmap_mode='r'), 'density': np.load(SIM/'delta_1024.npy', mmap_mode='r'),
           'IA_shear': np.load(FIELDS/'IA_shear.npy', mmap_mode='r')}
 sample = mk.Sample(S, fd_mask=MASK)
+prod_cfg = json.loads((RUN/'config/sc_priors.json').read_text())
+hist_cfg = json.loads((RUN/'config/sc_priors_historical.json').read_text())
+mk.SC_CFG = prod_cfg
+sample.setup_sc('lpor')
 nuis = {'dz': np.zeros(4), 'dm': np.ones(4), 'bias_sc': np.array([1.2, 1.4, 1.6, 2.2]),
         'bias_sc_slope': np.full(4, 0.55), 'noise_seed': 4242}
 _, _, zeff, ngal = mk.shells_for(sample, nuis, si)
 ia = {'A_IA': 0.3, 'eta_IA': 0.0}
-lpor_cfg = json.loads((RUN/'config/sc_priors_lpor.json').read_text())
 res['mock'] = {}
 for label, norm, rot in (('calibrated_r0', None, 0), ('lpor_r0', 'lpor', 0), ('lpor_r2', 'lpor', 2)):
-    mk.SC_CFG = lpor_cfg if norm == 'lpor' else json.loads((RUN/'config/sc_priors.json').read_text())
+    mk.SC_CFG = prod_cfg if norm == 'lpor' else hist_cfg
     mock, _ = mk.make_mock(sample, 'nla', ia, None, sp, nuis, zeff, ngal, cb, fields, rot, sc_noise_norm=norm)
     assert mock['sims_parameters']['decade_fd_mask'] == MASK
     r = {}
@@ -97,9 +101,9 @@ for label, norm, rot in (('calibrated_r0', None, 0), ('lpor_r0', 'lpor', 0), ('l
 
 # 3. guard: the C0.3 'lpor' product needs the cut ------------------------------------------------------------------
 sample.fd_mask = None
-mk.SC_CFG = lpor_cfg
+mk.SC_CFG = prod_cfg
 try:
-    mk.make_mock(sample, 'nla', ia, None, sp, nuis, zeff, ngal, cb, fields, 0, sc_noise_norm='lpor')
+    sample.setup_sc('lpor')
     res['guard'] = 'NOT raised'
     ok = False
 except ValueError as e:
