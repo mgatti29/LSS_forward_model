@@ -41,7 +41,11 @@ import healpy as hp
 from LSS_forward_model import summary_statistics as ss
 
 HERE = Path(__file__).resolve().parent
-CPU_STATS = ('moments', 'peaks', 'minkowski', 'pdf', 'cumulants')
+CPU_STATS = ('moments', 'peaks', 'minkowski', 'pdf', 'cumulants', 'minkowski_corrected')
+# Minkowski statistics and their label suffix: 'minkowski' = the historical estimator (labels V0|, V1|, V2|; hash
+# unchanged), 'minkowski_corrected' = the preferred corrected estimator measured alongside it (2026-12-19; labels
+# V0c|, V1c|, V2c|; its pixels / normalisation are always explicit in the configuration and hashed)
+MF_STATS = {'minkowski': '', 'minkowski_corrected': 'c'}
 REFERENCE = 'reference'     # calibration pass for the fixed PDF normalisation and extrema edges (build_reference.py)
 Q_STEP = 1e-3               # reference extrema heights are stored as int16 in units of Q_STEP x map rms
 
@@ -315,8 +319,10 @@ def measure_set(fields, names, stats, set_name, cfg, timings):
     pix = np.flatnonzero(mask)
     nbr = ss.neighbour_table(cfg['maps']['nside'], pix) if {'peaks', REFERENCE} & set(stats) else None
     S = cfg['statistics']
-    mf_pixels, mf_norm = mf_pixel_set(S.get('minkowski', {}))
-    geom = ss.minkowski_geometry(mask, mf_pixels) if "minkowski" in stats else None
+    mf = {s: mf_pixel_set(S.get(s, {}), s) for s in stats if s in MF_STATS}      # (pixels, normalisation)
+    geom = {}                                                                     # one geometry per pixel set
+    for s, (px, _) in mf.items():
+        geom.setdefault(px, ss.minkowski_geometry(mask, px))
     res, totals = {s: {} for s in stats}, {}
     combos = {s: ss.combinations(len(names), scfg.get('combos', {}).get(s, S.get(s, {}).get('combos', 'production')))
               for s in stats if s != 'moments'}
@@ -345,11 +351,12 @@ def measure_set(fields, names, stats, set_name, cfg, timings):
                         res[s][(c, j)] = (np.concatenate([hp_, hm]),
                                           [f'peaks|{lab}|{i}' for i in range(hp_.size)] +
                                           [f'minima|{lab}|{i}' for i in range(hm.size)])
-                    elif s == 'minkowski':
-                        nu, V0, V1, V2 = ss.minkowski_fast(f, mask, *S[s]['nu'], geometry=geom, pixels=mf_pixels,
-                                                           normalisation=mf_norm)
+                    elif s in MF_STATS:
+                        px, nm = mf[s]
+                        nu, V0, V1, V2 = ss.minkowski_fast(f, mask, *S[s]['nu'], geometry=geom[px], pixels=px,
+                                                           normalisation=nm)
                         res[s][(c, j)] = (np.concatenate([V0, V1, V2]),
-                                          [f'V{k}|{lab}|{n:.4f}' for k in range(3) for n in nu])
+                                          [f'V{k}{MF_STATS[s]}|{lab}|{n:.4f}' for k in range(3) for n in nu])
                     elif s == REFERENCE:
                         k = ss.combo_key(c)
                         v = f[pix]
@@ -396,13 +403,19 @@ def measure_set(fields, names, stats, set_name, cfg, timings):
 
 
 
-def mf_pixel_set(mcfg):
-    """(pixels, normalisation) of the Minkowski estimator.  statistics.minkowski.pixels: 'historical' (default when
-    absent; production minkowski_healpy_estats_fast, masked centre pixels with 4 mask neighbours included), 'interior'
-    (centre and 4 neighbours in the mask) or 'interior2' (also every first derivative used by V2 from mask values
-    only); see ss.minkowski_geometry.  statistics.minkowski.normalisation: 'mask' (default when absent, production:
-    mean / std of all mask pixels) or 'pixels' (mean / std of the counted pixels).  The defaults are not hashed."""
-    return mcfg.get('pixels', 'historical'), mcfg.get('normalisation', 'mask')
+def mf_pixel_set(mcfg, stat='minkowski'):
+    """(pixels, normalisation) of a Minkowski estimator.  pixels: 'historical' (production
+    minkowski_healpy_estats_fast, masked centre pixels with 4 mask neighbours included), 'interior' (centre and 4
+    neighbours in the mask) or 'interior2' (also every first derivative used by V2 from mask values only); see
+    ss.minkowski_geometry.  normalisation: 'mask' (mean / std of all mask pixels) or 'pixels' (mean / std of the
+    counted pixels).  statistics.minkowski (historical estimator): defaults 'historical' / 'mask' when absent, not
+    hashed.  statistics.minkowski_corrected: both keys required (no defaults; always hashed)."""
+    if stat == 'minkowski':
+        return mcfg.get('pixels', 'historical'), mcfg.get('normalisation', 'mask')
+    missing = [k for k in ('pixels', 'normalisation') if k not in mcfg]
+    if missing:
+        raise KeyError(f'statistics.{stat}: {missing} must be given explicitly')
+    return mcfg['pixels'], mcfg['normalisation']
 
 
 def i3pcf_pairs(S, obs):
@@ -436,15 +449,12 @@ def stat_config(cfg, set_name, names, stat):
         for k, v in d.items():
             if k in ('default', 'gpu_scale_groups') or k in ('peak_edges', 'pdf_norm'):   # layout only; products: content
                 continue
-            if k == 'pixels' and stat == 'minkowski' and v == 'historical':   # the default: hash of the historical
-                continue                                                     # measurements unchanged
-            if k == 'pixels' and stat == 'minkowski' and v not in ss.MF_PIXELS:
-                raise ValueError(f'statistics.minkowski.pixels: {v!r} not in {ss.MF_PIXELS}')
-            if k == 'normalisation' and stat == 'minkowski':
-                if v not in ss.MF_NORMALISATION:
-                    raise ValueError(f'statistics.minkowski.normalisation: {v!r} not in {ss.MF_NORMALISATION}')
-                if v == 'mask':                                              # the default: not hashed
-                    continue
+            if k == 'pixels' and stat in MF_STATS and v not in ss.MF_PIXELS:
+                raise ValueError(f'statistics.{stat}.pixels: {v!r} not in {ss.MF_PIXELS}')
+            if k == 'normalisation' and stat in MF_STATS and v not in ss.MF_NORMALISATION:
+                raise ValueError(f'statistics.{stat}.normalisation: {v!r} not in {ss.MF_NORMALISATION}')
+            if stat == 'minkowski' and (k, v) in (('pixels', 'historical'), ('normalisation', 'mask')):
+                continue           # the historical defaults: hash of the historical measurements unchanged
             if k == 'mask' and v:
                 out[k] = file_sha(resolve(v))
             elif k in ('catalogue',) and v:

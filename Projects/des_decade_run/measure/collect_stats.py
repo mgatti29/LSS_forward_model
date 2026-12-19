@@ -11,7 +11,10 @@ Parameters (one row per task; a key absent from a task, e.g. halo-IA parameters 
 draw is shared by the four samples) go to params/shared/<key> (error if they differ); the others (dm, dz, source
 clustering, n(z) realisation, IA noise fraction) to params/<observable>/<key>.
 
-usage: collect_stats.py OUT.npz ROOT [ROOT ...] [--sets DESY6 BFD SGC NGC] [--stats moments peaks minkowski pdf cumulants]
+usage: collect_stats.py OUT.npz ROOT [ROOT ...] [--sets DESY6 BFD SGC NGC]
+                        [--stats moments peaks minkowski pdf cumulants minkowski_corrected]
+  minkowski_corrected (since 2026-12-19, measured alongside the historical minkowski): outputs measured before it
+  existed lack it; collect them with an explicit --stats list without it.
   ROOT: a measure_mocks.py --out directory (<ROOT>/<suite>/<run>/stats_*.npz) or a simulation directory.
 """
 import argparse
@@ -25,7 +28,7 @@ SAMPLES = ('DESY6', 'BFD', 'SGC', 'NGC')
 PER_SAMPLE = ('dm', 'dz', 'bias_sc', 'bias_sc_slope', 'ia_noise_fraction', 'idx_rel_nz',
               # SC prescription lpor_v2 provenance (2026-12-18): per-sample product, footprint cut, prior box, c_t
               'sc_removal', 'decade_fd_mask', 'decade_fd_mask_sha256', 'bias_sc_prior', 'sc_norm_c')
-STATS = ('moments', 'peaks', 'minkowski', 'pdf', 'cumulants')
+STATS = ('moments', 'peaks', 'minkowski', 'pdf', 'cumulants', 'minkowski_corrected')   # = measure_mocks.CPU_STATS
 
 
 def task_files(root):

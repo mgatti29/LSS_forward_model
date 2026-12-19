@@ -13,6 +13,12 @@
 5. Configuration hash: pixels absent == 'historical' and normalisation absent == 'mask' (historical hashes
    unchanged), 'interior' / 'pixels' differ, an unknown value raises.
 2b. normalisation='pixels': V0 == the CCDF of the counted pixels in units of their own mean / rms, exactly.
+6. Production pair 'minkowski' (historical) + 'minkowski_corrected' (2026-12-19): the historical configuration
+   hashes of every set equal the pre-2026-12-19 values (HIST_HASH), with or without the corrected entry; the
+   corrected statistic needs explicit pixels / normalisation, is hashed with them and differs from the historical
+   hash; measure_set (stub fields) returns the historical values bit for bit equal to ss.minkowski_fast(historical,
+   mask) with labels V0|/V1|/V2|, and the corrected values equal to ss.minkowski_fast with the configured pixel
+   set / normalisation with labels V0c|/V1c|/V2c| (same order and thresholds).
 """
 import json
 import sys
@@ -193,6 +199,75 @@ def main():
         check('hash: unknown pixels value raises', False)
     except ValueError:
         check('hash: unknown pixels value raises', True)
+
+    # 6. historical + corrected statistics in production
+    HIST_HASH = {'DESY6': '2ac03d48aa0a7353', 'NGC': '87016ec3699e81eb', 'SGC': 'a207fe8b9cbf5fdc',
+                 'BFD': '642d94dff476018d'}       # statistics.minkowski hashes of the pre-2026-12-19 code and config
+
+    def hs(c, st, x):
+        return mm.sha(json.dumps(mm.stat_config(c, st, c['sets'][st]['fields'], x), sort_keys=True))
+    check('config: minkowski_corrected present, measured by default (CPU_STATS)',
+          'minkowski_corrected' in cfg['statistics'] and 'minkowski_corrected' in mm.CPU_STATS)
+    no_corr = json.loads(json.dumps(cfg))
+    no_corr['statistics'].pop('minkowski_corrected')
+    check('historical minkowski hashes == pre-2026-12-19 values (with and without minkowski_corrected)',
+          all(hs(cfg, st, 'minkowski') == hv == hs(no_corr, st, 'minkowski') for st, hv in HIST_HASH.items()),
+          str({st: hs(cfg, st, 'minkowski') for st in HIST_HASH}))
+    cs = cfg['statistics']['minkowski_corrected']
+    check('corrected: pixel set / normalisation explicit and valid', cs.get('pixels') in ss.MF_PIXELS and
+          cs.get('normalisation') in ss.MF_NORMALISATION and cs['nu'] == cfg['statistics']['minkowski']['nu'])
+    check('corrected hash differs from historical', all(hs(cfg, st, 'minkowski_corrected') != hs(cfg, st, 'minkowski')
+                                                        for st in HIST_HASH))
+    alt = json.loads(json.dumps(cfg))
+    alt['statistics']['minkowski_corrected']['normalisation'] = 'mask' if cs['normalisation'] == 'pixels' else 'pixels'
+    check('corrected hash depends on its normalisation', hs(alt, 'BFD', 'minkowski_corrected') !=
+          hs(cfg, 'BFD', 'minkowski_corrected'))
+    miss = json.loads(json.dumps(cfg))
+    miss['statistics']['minkowski_corrected'].pop('pixels')
+    try:
+        mm.mf_pixel_set(miss['statistics']['minkowski_corrected'], 'minkowski_corrected')
+        check('corrected without explicit pixels raises', False)
+    except KeyError:
+        check('corrected without explicit pixels raises', True)
+
+    class Stub:
+        def __init__(self, maps, m):
+            self.maps, self.m = maps, m
+
+        def mask(self, name):
+            return self.m
+
+        def load(self, names, j):
+            return [self.maps[n][j] for n in names]
+    rng = np.random.default_rng(7)
+    names = ['T:0', 'T:1', 'T:2', 'T:3']
+    sm = {n: [(kappa*(1 + 0.1*i) + 0.3*np.std(kappa)*hp.smoothing(rng.standard_normal(kappa.size), fwhm=np.radians(0.3))
+               ).astype(np.float32) for i in range(2)] for n in names}
+    c2 = json.loads(json.dumps(cfg))
+    c2['maps']['scales'] = [3, 6]
+    c2['sets']['T'] = {'fields': names}
+    out = mm.measure_set(Stub(sm, mask), names, ['minkowski', 'minkowski_corrected'], 'T', c2, {})
+    combos = ss.combinations(4, 'production')
+    exp = {x: ([], []) for x in ('minkowski', 'minkowski_corrected')}
+    for c in combos:
+        for j, sc in enumerate([3, 6]):
+            f = ss.combined_field([sm[n][j] for n in names], c)
+            lab = f'{"+".join(names[i] for i in c)}|{sc}'
+            for x, (px, nm), suf in (('minkowski', ('historical', 'mask'), ''),
+                                     ('minkowski_corrected', (cs['pixels'], cs['normalisation']), 'c')):
+                nu, V0, V1, V2 = ss.minkowski_fast(f, mask, *cfg['statistics']['minkowski']['nu'], pixels=px,
+                                                   normalisation=nm)
+                exp[x][0].append(np.concatenate([V0, V1, V2]).astype(np.float64))
+                exp[x][1].extend(f'V{k}{suf}|{lab}|{t:.4f}' for k in range(3) for t in nu)
+    for x in exp:
+        v, lab = out[x]
+        check(f'measure_set {x}: values bit-identical, labels', np.array_equal(v, np.concatenate(exp[x][0])) and
+              list(lab) == exp[x][1], f'{v.size} entries, first label {lab[0]}')
+    hist_only = mm.measure_set(Stub(sm, mask), names, ['minkowski'], 'T', c2, {})
+    check('historical output independent of whether the corrected one is measured',
+          np.array_equal(hist_only['minkowski'][0], out['minkowski'][0]) and
+          np.array_equal(hist_only['minkowski'][1], out['minkowski'][1]))
+    check('corrected values differ from historical', not np.array_equal(out['minkowski'][0], out['minkowski_corrected'][0]))
 
     print(f'{sum(OK)}/{len(OK)} passed')
     return all(OK)

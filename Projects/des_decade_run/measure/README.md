@@ -44,6 +44,7 @@ products are in `config/reference/v1`; only the opt-in i3PCF/ACT entries point t
 | moments | full-sky uncentred <k_i k_j>, <k_i k_j k_k>, i <= j <= k (production) | 70 + 140 |
 | peaks | maxima / minima (strictly above / below all 8 neighbours, tested on the mask) of single maps and pair / triple / all-bin sums, histograms in 14 bins between frozen per-sample edges (`config/reference/v1/<SET>_extrema_edges.npz`, separate for peaks and minima, per combination and scale) | 2940 |
 | minkowski | fast eStats estimator (production, historical configuration), 14 thresholds on [-3.5, 3.5] in units of each map's rms | 4410 |
+| minkowski_corrected | the same estimator with the corrected pixel set (`pixels: interior2`, `normalisation: pixels`, see *Minkowski estimators* below), measured alongside the historical one since 2026-12-19; labels `V0c`, `V1c`, `V2c` | 4410 |
 | pdf | fraction of mask pixels per bin of x = (kappa - mean_fid)/rms_fid with the frozen fiducial normalisation of the sample, combination and scale (`config/reference/v1/<SET>_pdf_norm.npz`), 20 bins on [-4, 4], underflow, overflow, map mean, map rms | 2520 |
 | cumulants | unstandardised k2, k3, k4 of the field on the mask pixels (float64), 15 combinations | 315 |
 | i3pcf | GPU, 218 features (4 bins), optional; shear band-limited to 50 <= l <= 2000 (E and B) | 218 |
@@ -69,6 +70,41 @@ Per 4-bin sample: 7 scales x [30 moments (10 second + 20 third order) + 15 field
 4 triples, all four summed) x (2 x 14 extrema bins + 3 x 14 MF thresholds + 24 PDF entries + 3 cumulants)]
 = 210 + 2940 + 4410 + 2520 + 315 = **10,395**; the four samples **41,580** (peak totals, 210 per sample, are
 diagnostics, not features). The PDF entries are 20 bins, under/overflow, mean and rms.
+Since 2026-12-19 the corrected Minkowski estimator (`minkowski_corrected`, 4410 per sample) is stored as well;
+it is an alternative to the historical `minkowski`, not an addition: an analysis uses one of the two (choice at the
+compression / inference stage).
+
+### Minkowski estimators (2026-12-19)
+
+`ss.minkowski_fast` (production `minkowski_healpy_estats_fast`): unscaled 4-neighbour finite differences on the
+HEALPix grid, neighbours W, N, E, S of `hp.get_all_neighbours` (indices 1, 3, 5, 7):
+
+```
+              N                   d_phi(p)      = f(E) - f(W)          d_theta(p)      = f(N) - f(S)
+          W   p   E               d_phiphi(p)   = d_phi(E) - d_phi(W)  d_thetatheta(p) = d_theta(N) - d_theta(S)
+              S                   d_phitheta(p) = d_phi(N) - d_phi(S)
+V0(nu) = #{p: f(p) >= nu};  V1 bin: sum |grad| ;  V2 bin: sum (2 d_phi d_phitheta d_theta - d_phi^2 d_thetatheta
+         - d_theta^2 d_phiphi)/|grad|^2  over the counted p with f(p) in the bin
+V0 reads f(p); V1 the 4-pixel cross around p; V2 the 13-pixel diamond (Manhattan radius 2 on the 4-neighbour graph).
+```
+
+Pixel sets (`statistics.<stat>.pixels`, `ss.minkowski_geometry`), E1 = mask pixels whose 4 neighbours are in the
+mask, E2 = E1 pixels whose 4 neighbours are in E1:
+* `historical` (`minkowski`, production since 2026-04): counted = every pixel (in the mask or not) whose 4 neighbours
+  are in the mask = E1 plus masked centre pixels (holes); first derivatives on that set and 0 elsewhere. V0 and V2
+  include the KS leakage values of masked centres; V2 at the inner edge reads a zero first derivative of a neighbour
+  outside the set.
+* `interior`: counted = derivatives = E1; V0, V1 from mask values only; V2 still reads zero derivatives at the edge.
+* `interior2` (`minkowski_corrected`): counted = E2, first derivatives on E1: every V0, V1, V2 contribution is the
+  full-sky stencil evaluated on mask values only (no masked value, no zero derivative).
+
+Normalisation (`statistics.<stat>.normalisation`): `mask` = mean / std of all mask pixels (historical); `pixels` =
+of the counted pixels (V0 then is exactly the self-standardised CCDF of the counted pixels). `statistics.minkowski`
+keeps the historical defaults (absent = historical / mask, not hashed: its hashes are those of the pre-2026-12-19
+outputs); `statistics.minkowski_corrected` must give both keys, which are hashed. Counted area (C0.3 bin-0 masks):
+historical/interior/interior2 = 94.5/94.1/86.4% (DESY6), 95.6/95.1/88.2% (BFD), 93.3/92.3/81.6% (NGC),
+90.3/89.3/76.5% (SGC) of the mask. Validation on masked Gaussian and lognormal fields with known MFs and through the
+production KS mapping: `Projects/sc_noise_unified/production/mf_pixel_study/mf_valid_report.txt` (home clone).
 
 ### Joint data vectors (`collect_stats.py`)
 
@@ -97,7 +133,8 @@ not apply, e.g. halo-IA parameters of NLA tasks).
 * Peaks / minima: historical 14 bins and algorithm (widest equal-width window, >= 100 extrema per bin and map), with
   sample-specific frozen edges from ~10-20 near-fiducial simulations including all rotations (IA models and baryon
   draws pooled), separately per kind, combination and scale; coverage checked across cosmologies before freezing.
-* Minkowski functionals: fast implementation, historical configuration.
+* Minkowski functionals: fast implementation, historical configuration (`minkowski`), plus the corrected pixel set
+  stored alongside it since 2026-12-19 (`minkowski_corrected`).
 * Production sets: DESY6, BFD, SGC, NGC only; merged footprints, CMB lensing and the i3PCF optional, off by default.
 * Not implemented (by decision): angular power spectra, flat-sky WPH / scattering transforms.
 
@@ -387,7 +424,8 @@ kappa_CMB sets, without DESY6+SGC+NGC) and all CPU statistics
 
 Mean seconds per task at K=64: mass_map (KS + band limit, 2 x map2alm/alm2map per field) 570, minkowski 305, peaks
 207, moments 123, smooth 122, pdf 119, cumulants 80, rotate 70, read 15, write 12. The spherical harmonic
-transforms dominate. Going from 16 x 8 to 64 x 2 makes each task 2.9x slower (mass_map 3.8x), but quadrupling
+transforms dominate. minkowski_corrected (2026-12-19) costs about as much as minkowski (pilot, unloaded node, 4
+samples x 105 maps: 62 s vs 67 s per task), i.e. ~+18% of the K=64 task time. Going from 16 x 8 to 64 x 2 makes each task 2.9x slower (mass_map 3.8x), but quadrupling
 the number of workers still raises node throughput (CPU utilisation 0.37 -> 0.67): the threaded parts scale poorly, so
 more, thinner workers win. Memory (<= 3 GB per worker) and scratch (4.4 GB per worker, ~280 GB per node at K=64; use
 `$PSCRATCH`, not RAM-backed `/tmp`) are not limiting. Four-sample production configuration (2026-12-05; from the per-set completion times of the K=64 x 2 benchmarks,

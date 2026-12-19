@@ -88,8 +88,10 @@ cd $LFM/Projects/des_decade_run/hypatia && $PY sc_manifest.py verify        # fu
   - NERSC master copy: `/global/cfs/cdirs/des/mgatti/i3pcf_pairs/pixpoint_8.1.0_planB_fd03_v1/`, 8 files, 116 GB;
   - checksums: `measure/config/i3pcf_pairs_fd03_v1.sha256`;
   - check with `measure/slurm/verify_i3pcf_pairs.sh`.
-- **Minkowski pixel sets.** `statistics.minkowski.pixels` (interior, interior2) and `.normalisation` (pixels) are
-  opt-in. Production measures the historical estimator until the user decides otherwise.
+- **Minkowski functionals, historical + corrected.** The CPU measurement stores the historical estimator
+  (`minkowski`, labels `V0|V1|V2`, configuration hashes unchanged) and, alongside it, the corrected one
+  (`minkowski_corrected`: `pixels: interior2`, `normalisation: pixels`, labels `V0c|V1c|V2c`, ~+18% CPU per task).
+  Nothing changes for mock generation; the choice between the two is made at the compression / inference stage.
 
 The manifest pins both through `measure.json` and the checksum lists.
 

@@ -13,7 +13,8 @@ simulation directories, one per line, for the site's deletion step (e.g. xargs r
 
 Plan (JSON): {"config": "config/measure.json",
               "cpu": {"out": "$STATS_BASE/production", "sets": ["DESY6", "BFD", "SGC", "NGC"],
-                      "stats": ["moments", "cumulants", "peaks", "minkowski", "pdf"]},          # or null: not here
+                      "stats": ["moments", "cumulants", "peaks", "minkowski", "pdf",
+                                "minkowski_corrected"]},                         # or null: not here
               "gpu": {"out": "$STATS_BASE/production", "sets": [...], "stats": ["dst"]},        # i3pcf when adopted
               "models": ["halo", "nla"], "baryons": [0, 1], "rots": [0, 1, 2, 3]}
 usage: release_check.py PLAN.json SIM_DIR [SIM_DIR ...] [--list FILE] [--no-write]
