@@ -83,7 +83,8 @@ cd $LFM/Projects/des_decade_run/hypatia && $PY sc_manifest.py verify        # fu
 **Not yet deployable:** two changes to the measurement side are still under validation at NERSC and are not part of
 this archive:
 
-- versioned NGC/SGC i3PCF pair files whose aperture areas follow the C0.3 footprint;
+- versioned NGC/SGC i3PCF pair files whose aperture areas follow the C0.3 footprint (built at NERSC 2026-12-19 as
+  `fd03_v1`, `measure/config/I3PCF_PAIRS.md`; needed only by the GPU i3PCF measurement);
 - an opt-in fix to the Minkowski pixel set.
 
 They come later, as a new manifest version. Mock generation does not depend on them.

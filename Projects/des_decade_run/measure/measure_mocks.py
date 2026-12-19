@@ -314,8 +314,9 @@ def measure_set(fields, names, stats, set_name, cfg, timings):
     mask = fields.mask(names[scfg.get('mask_field', 0)])
     pix = np.flatnonzero(mask)
     nbr = ss.neighbour_table(cfg['maps']['nside'], pix) if {'peaks', REFERENCE} & set(stats) else None
-    geom = ss.minkowski_geometry(mask) if "minkowski" in stats else None
     S = cfg['statistics']
+    mf_pixels, mf_norm = mf_pixel_set(S.get('minkowski', {}))
+    geom = ss.minkowski_geometry(mask, mf_pixels) if "minkowski" in stats else None
     res, totals = {s: {} for s in stats}, {}
     combos = {s: ss.combinations(len(names), scfg.get('combos', {}).get(s, S.get(s, {}).get('combos', 'production')))
               for s in stats if s != 'moments'}
@@ -345,7 +346,8 @@ def measure_set(fields, names, stats, set_name, cfg, timings):
                                           [f'peaks|{lab}|{i}' for i in range(hp_.size)] +
                                           [f'minima|{lab}|{i}' for i in range(hm.size)])
                     elif s == 'minkowski':
-                        nu, V0, V1, V2 = ss.minkowski_fast(f, mask, *S[s]['nu'], geometry=geom)
+                        nu, V0, V1, V2 = ss.minkowski_fast(f, mask, *S[s]['nu'], geometry=geom, pixels=mf_pixels,
+                                                           normalisation=mf_norm)
                         res[s][(c, j)] = (np.concatenate([V0, V1, V2]),
                                           [f'V{k}|{lab}|{n:.4f}' for k in range(3) for n in nu])
                     elif s == REFERENCE:
@@ -394,6 +396,34 @@ def measure_set(fields, names, stats, set_name, cfg, timings):
 
 
 
+def mf_pixel_set(mcfg):
+    """(pixels, normalisation) of the Minkowski estimator.  statistics.minkowski.pixels: 'historical' (default when
+    absent; production minkowski_healpy_estats_fast, masked centre pixels with 4 mask neighbours included), 'interior'
+    (centre and 4 neighbours in the mask) or 'interior2' (also every first derivative used by V2 from mask values
+    only); see ss.minkowski_geometry.  statistics.minkowski.normalisation: 'mask' (default when absent, production:
+    mean / std of all mask pixels) or 'pixels' (mean / std of the counted pixels).  The defaults are not hashed."""
+    return mcfg.get('pixels', 'historical'), mcfg.get('normalisation', 'mask')
+
+
+def i3pcf_pairs(S, obs):
+    """Pair-file pattern of an observable: statistics.i3pcf.pairs_cut[obs] (pair files of a cut footprint, e.g. the
+    DECADE C0.3 files fd03_v1, config/I3PCF_PAIRS.md) if set, else statistics.i3pcf.pairs[obs]."""
+    return S.get('pairs_cut', {}).get(obs) or S['pairs'][obs]
+
+
+def i3pcf_hash_settings(S, obs):
+    """statistics.i3pcf as hashed for a set of observables obs: pairs_cut replaces the pairs entries only in the
+    configuration of sets that use one of its observables, so the hashes of the other samples (DESY6, BFD) stay those
+    of the historical configuration, and removing pairs_cut restores the historical hash of every sample."""
+    cut = S.get('pairs_cut') or {}
+    if 'pairs_cut' not in S:
+        return S
+    S = {k: v for k, v in S.items() if k != 'pairs_cut'}
+    if set(cut) & set(obs):
+        S['pairs'] = {**S['pairs'], **cut}
+    return S
+
+
 def stat_config(cfg, set_name, names, stat):
     """Measurement definition of one (set, statistic), hashed into config_hash.  Machine independent: file locations
     are not part of it (the same definition gives the same hash at NERSC, Hypatia, LADON): configuration products and
@@ -406,6 +436,15 @@ def stat_config(cfg, set_name, names, stat):
         for k, v in d.items():
             if k in ('default', 'gpu_scale_groups') or k in ('peak_edges', 'pdf_norm'):   # layout only; products: content
                 continue
+            if k == 'pixels' and stat == 'minkowski' and v == 'historical':   # the default: hash of the historical
+                continue                                                     # measurements unchanged
+            if k == 'pixels' and stat == 'minkowski' and v not in ss.MF_PIXELS:
+                raise ValueError(f'statistics.minkowski.pixels: {v!r} not in {ss.MF_PIXELS}')
+            if k == 'normalisation' and stat == 'minkowski':
+                if v not in ss.MF_NORMALISATION:
+                    raise ValueError(f'statistics.minkowski.normalisation: {v!r} not in {ss.MF_NORMALISATION}')
+                if v == 'mask':                                              # the default: not hashed
+                    continue
             if k == 'mask' and v:
                 out[k] = file_sha(resolve(v))
             elif k in ('catalogue',) and v:
@@ -423,7 +462,10 @@ def stat_config(cfg, set_name, names, stat):
         ms = dict(maps['mean_subtraction'])
         ms['weights'] = {o: (w if w in ('uniform', 'n_source') else file_sha(resolve(w))) for o, w in ms['weights'].items()}
         maps['mean_subtraction'] = ms
-    return dict(maps=maps, fields=names, stat=stat, settings=portable(cfg['statistics'].get(stat, {})),
+    settings = cfg['statistics'].get(stat, {})
+    if stat == 'i3pcf':
+        settings = i3pcf_hash_settings(settings, {o for n in names for o in parse_field(n)[0]})
+    return dict(maps=maps, fields=names, stat=stat, settings=portable(settings),
                 products=products, set=portable(cfg['sets'][set_name]),
                 observables={o: portable(cfg['observables'][o]) for n in names for o in parse_field(n)[0]})
 
@@ -611,7 +653,7 @@ def i3pcf_footprint(cfg, obs, nbins):
         fp, W = i3pcf.footprint_weights(cat, nbins)
     else:
         raise ValueError(f'i3pcf: no footprint for {obs} (catalogue or statistics.i3pcf.footprint)')
-    return fp, W, str(resolve(S['pairs'][obs]))
+    return fp, W, str(resolve(i3pcf_pairs(S, obs)))
 
 
 def i3pcf_inputs(mock, cfg, names, EB=None, frames=None):

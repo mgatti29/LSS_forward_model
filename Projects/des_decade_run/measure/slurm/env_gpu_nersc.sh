@@ -7,6 +7,7 @@ MEASURE=$LFM/Projects/des_decade_run/measure
 PYTHON=${PYTHON:-/global/cfs/cdirs/m5099/gpu_envs/st_gpu/bin/python}       # JAX x64, ducc0 cuda-sht, pixell jax, PixPoint 8.1.0
 export SPHERICAL_ST_REPO=${SPHERICAL_ST_REPO:-/global/cfs/cdirs/m5099/gpu_envs/spherical_st_des}   # somapy 4774821
 export I3PCF_PAIRS_DIR=${I3PCF_PAIRS_DIR:-/global/cfs/cdirs/des/mgatti/i3pcf_pairs/pixpoint_8.1.0_planB}
+export I3PCF_PAIRS_FD03_DIR=${I3PCF_PAIRS_FD03_DIR:-/global/cfs/cdirs/des/mgatti/i3pcf_pairs/pixpoint_8.1.0_planB_fd03_v1}   # NGC/SGC on the C0.3 footprint (statistics.i3pcf.pairs_cut)
 export PYTHONNOUSERSITE=1 PYTHONWARNINGS=ignore PYTHONUNBUFFERED=1
 export PYTHONPATH=$LFM${PYTHONPATH:+:$PYTHONPATH}
 export XLA_PYTHON_CLIENT_PREALLOCATE=false

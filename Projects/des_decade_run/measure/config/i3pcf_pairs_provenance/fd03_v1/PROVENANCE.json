@@ -1,0 +1,177 @@
+{
+ "version": "fd03_v1",
+ "built": "2026-12-19 02:31:13 PST",
+ "builder": "/pscratch/sd/m/mgatti/lfm_sc_lpor_batched/Projects/des_decade_run/measure/make_i3pcf_pairs_fd03.py",
+ "source_dir": "/global/cfs/cdirs/des/mgatti/i3pcf_pairs/pixpoint_8.1.0_planB",
+ "pixpoint_format_version": 5,
+ "files": {
+  "NGC_fd03_v1_r30.h5": {
+   "source": "NGC_r30.h5",
+   "source_sha256": "ea9a25daf5189d53d9b11b8a56e99a4b4efa44e516235643cc3563dd534562de",
+   "sample": "NGC",
+   "theta_Q": 30,
+   "n_patches": 91339,
+   "mean_area_lost": 0.016210108454865414,
+   "max_area_lost": 0.09603407851884038,
+   "footprint": {
+    "n_fp": 1949774,
+    "n_fp_removed": 33289,
+    "n_removed_pix": 33289,
+    "n_removed_outside_fp": 0,
+    "n_fp512": 494633,
+    "n_fp512_removed": 3071,
+    "mask": "/global/cfs/cdirs/m5099/des_decade_run_outputs/sc_noise_unified/v2/production/decade_fd03_mask_NGC.npz",
+    "mask_sha256": "744599dfb9ce3d4b6689f71494f48a5c5e8057b8dc823cfa82d1afcf8f309d10"
+   },
+   "sha256": "5dd46788e06228a8d8d6c9bc918cb19fb155a18b91a1da1312f8da2cc07f8dfc",
+   "size": 19100387238
+  },
+  "NGC_fd03_v1_r50.h5": {
+   "source": "NGC_r50.h5",
+   "source_sha256": "ebe83522a6267f17b36da494c836e5a7c63c2f9b88f68602c774072cada69198",
+   "sample": "NGC",
+   "theta_Q": 50,
+   "n_patches": 30590,
+   "mean_area_lost": 0.01625874479519533,
+   "max_area_lost": 0.06314658888959745,
+   "footprint": {
+    "n_fp": 1949774,
+    "n_fp_removed": 33289,
+    "n_removed_pix": 33289,
+    "n_removed_outside_fp": 0,
+    "n_fp512": 494633,
+    "n_fp512_removed": 3071,
+    "mask": "/global/cfs/cdirs/m5099/des_decade_run_outputs/sc_noise_unified/v2/production/decade_fd03_mask_NGC.npz",
+    "mask_sha256": "744599dfb9ce3d4b6689f71494f48a5c5e8057b8dc823cfa82d1afcf8f309d10"
+   },
+   "sha256": "b9c0d54fbc18bd1830b13ce439d5c2c043cebc34c668f06d1c1894a9890f40f7",
+   "size": 30447952594
+  },
+  "NGC_fd03_v1_r70.h5": {
+   "source": "NGC_r70.h5",
+   "source_sha256": "628a6f3c145bd2f0ed38ba5acf3e8723c325ae99898712c73bbeab9ceb6a101c",
+   "sample": "NGC",
+   "theta_Q": 70,
+   "n_patches": 7682,
+   "mean_area_lost": 0.016306241837795672,
+   "max_area_lost": 0.04783031992184139,
+   "footprint": {
+    "n_fp": 1949774,
+    "n_fp_removed": 33289,
+    "n_removed_pix": 33289,
+    "n_removed_outside_fp": 0,
+    "n_fp512": 494633,
+    "n_fp512_removed": 3071,
+    "mask": "/global/cfs/cdirs/m5099/des_decade_run_outputs/sc_noise_unified/v2/production/decade_fd03_mask_NGC.npz",
+    "mask_sha256": "744599dfb9ce3d4b6689f71494f48a5c5e8057b8dc823cfa82d1afcf8f309d10"
+   },
+   "sha256": "4b71ae38dda73bb5be4f59f1cce6626db92335bc830f5b09377099b80791ac37",
+   "size": 13142836356
+  },
+  "NGC_fd03_v1_r110.h5": {
+   "source": "NGC_r110.h5",
+   "source_sha256": "ea114cfde22db18d1b05603ea926a8e5a4317c3e65b506d1e5e6a34fc3bcbcee",
+   "sample": "NGC",
+   "theta_Q": 110,
+   "n_patches": 7693,
+   "mean_area_lost": 0.0057399315283199435,
+   "max_area_lost": 0.022620264190799544,
+   "footprint": {
+    "n_fp": 1949774,
+    "n_fp_removed": 33289,
+    "n_removed_pix": 33289,
+    "n_removed_outside_fp": 0,
+    "n_fp512": 494633,
+    "n_fp512_removed": 3071,
+    "mask": "/global/cfs/cdirs/m5099/des_decade_run_outputs/sc_noise_unified/v2/production/decade_fd03_mask_NGC.npz",
+    "mask_sha256": "744599dfb9ce3d4b6689f71494f48a5c5e8057b8dc823cfa82d1afcf8f309d10"
+   },
+   "sha256": "7febfe7d7e69e86d93f7f0758c0f1b547655a1affc49245d3914bb8d2fd6a7ac",
+   "size": 11535187894
+  },
+  "SGC_fd03_v1_r30.h5": {
+   "source": "SGC_r30.h5",
+   "source_sha256": "33b7107cb174706d241bf32f9eb2431685fd3911cae6077ae8ec7bb71b12b329",
+   "sample": "SGC",
+   "theta_Q": 30,
+   "n_patches": 56448,
+   "mean_area_lost": 0.02700030014075312,
+   "max_area_lost": 0.3069481490341487,
+   "footprint": {
+    "n_fp": 1261399,
+    "n_fp_removed": 43896,
+    "n_removed_pix": 43896,
+    "n_removed_outside_fp": 0,
+    "n_fp512": 326179,
+    "n_fp512_removed": 8386,
+    "mask": "/global/cfs/cdirs/m5099/des_decade_run_outputs/sc_noise_unified/v2/production/decade_fd03_mask_SGC.npz",
+    "mask_sha256": "b3db91718b111bde04eb21f89f42eb3a456e54e245e2eff19a0eab8b56abfb7c"
+   },
+   "sha256": "895d65bc2fb815c5afcd8c1fe78ccbbe6d855905b74e11a66fa599b694ae0d1a",
+   "size": 11275672360
+  },
+  "SGC_fd03_v1_r50.h5": {
+   "source": "SGC_r50.h5",
+   "source_sha256": "06639eddddffd29a1b83b7fe391c6a6c249f743b7618cceb4c390ae406a83190",
+   "sample": "SGC",
+   "theta_Q": 50,
+   "n_patches": 18410,
+   "mean_area_lost": 0.027350797206897644,
+   "max_area_lost": 0.15085485173219138,
+   "footprint": {
+    "n_fp": 1261399,
+    "n_fp_removed": 43896,
+    "n_removed_pix": 43896,
+    "n_removed_outside_fp": 0,
+    "n_fp512": 326179,
+    "n_fp512_removed": 8386,
+    "mask": "/global/cfs/cdirs/m5099/des_decade_run_outputs/sc_noise_unified/v2/production/decade_fd03_mask_SGC.npz",
+    "mask_sha256": "b3db91718b111bde04eb21f89f42eb3a456e54e245e2eff19a0eab8b56abfb7c"
+   },
+   "sha256": "b6145d71ba4657a986d81e6922e1dfd557fee877d3d6a24a6334afa2cff6c049",
+   "size": 17527704362
+  },
+  "SGC_fd03_v1_r70.h5": {
+   "source": "SGC_r70.h5",
+   "source_sha256": "da9b9f2d9e40bf049c9fad142baea1603dec3b59f9ed2b67597f2c5d41df9d03",
+   "sample": "SGC",
+   "theta_Q": 70,
+   "n_patches": 4384,
+   "mean_area_lost": 0.02698502227050037,
+   "max_area_lost": 0.12882977284982278,
+   "footprint": {
+    "n_fp": 1261399,
+    "n_fp_removed": 43896,
+    "n_removed_pix": 43896,
+    "n_removed_outside_fp": 0,
+    "n_fp512": 326179,
+    "n_fp512_removed": 8386,
+    "mask": "/global/cfs/cdirs/m5099/des_decade_run_outputs/sc_noise_unified/v2/production/decade_fd03_mask_SGC.npz",
+    "mask_sha256": "b3db91718b111bde04eb21f89f42eb3a456e54e245e2eff19a0eab8b56abfb7c"
+   },
+   "sha256": "c77a00100afdf18ff8630727054ea459408bf266923fbeac602cc9aceaec353b",
+   "size": 7144415730
+  },
+  "SGC_fd03_v1_r110.h5": {
+   "source": "SGC_r110.h5",
+   "source_sha256": "6c69319d480ca41d933ca2d2708fc3854aac74daa252c838ee084155292c4622",
+   "sample": "SGC",
+   "theta_Q": 110,
+   "n_patches": 3940,
+   "mean_area_lost": 0.01672579409946951,
+   "max_area_lost": 0.055954375646004584,
+   "footprint": {
+    "n_fp": 1261399,
+    "n_fp_removed": 43896,
+    "n_removed_pix": 43896,
+    "n_removed_outside_fp": 0,
+    "n_fp512": 326179,
+    "n_fp512_removed": 8386,
+    "mask": "/global/cfs/cdirs/m5099/des_decade_run_outputs/sc_noise_unified/v2/production/decade_fd03_mask_SGC.npz",
+    "mask_sha256": "b3db91718b111bde04eb21f89f42eb3a456e54e245e2eff19a0eab8b56abfb7c"
+   },
+   "sha256": "088ad385c4fbf55828f7c3b3b0d4b53bae84cef7c1d28c8349da5a1d3e115f95",
+   "size": 5615799198
+  }
+ }
+}

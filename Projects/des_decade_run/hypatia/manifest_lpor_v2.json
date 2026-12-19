@@ -1,11 +1,11 @@
 {
  "_doc": "Versioned manifest of everything the lpor_v2 LCDM regeneration needs on Hypatia, and its verifier.",
  "version": "lpor_v2",
- "built": "2026-12-19 01:52:24 PST",
+ "built": "2026-12-19 02:39:43 PST",
  "code": {
   "repository": "git@github.com:mgatti29/LSS_forward_model.git",
   "branch": "sc-lpor-batched",
-  "commit_at_build": "510b424ed0eb2da69ece3876b6d93fa170151158",
+  "commit_at_build": "1f3b2fe3f260020a788b8fad1bb82ce15bd9becf",
   "worktree_clean": false
  },
  "sc_products": {
@@ -87,8 +87,8 @@
  },
  "measurement": {
   "measure/config/measure.json": {
-   "size": 8156,
-   "sha256": "8624b8b40cbef424a2192d35b672859df1566d34d2376ad4a63c9335da2513f0"
+   "size": 8808,
+   "sha256": "5f17af435e58467d503f28d43a40ec732001a0011b90af991fa53da314b807da"
   },
   "measure/config/i3pcf_pairs.sha256": {
    "size": 1244,
@@ -97,6 +97,14 @@
   "measure/config/i3pcf_pairs.size": {
    "size": 473,
    "sha256": "724f2b003a2fe27c99ca32337738a955e9eab4b593186fd298380e25641abdbe"
+  },
+  "measure/config/i3pcf_pairs_fd03_v1.sha256": {
+   "size": 682,
+   "sha256": "fc44d972fbff250122fad20ecf5f62c1da0273cc05a358e999578b985f772e63"
+  },
+  "measure/config/i3pcf_pairs_fd03_v1.size": {
+   "size": 366,
+   "sha256": "aa336fcf16c80890528d6cd69f09e7229ae8bac945c06694d4897e48450863e0"
   },
   "measure/config/reference/v1/DESY6_pdf_norm.npz": {
    "size": 54524,
@@ -154,6 +162,16 @@
  "i3pcf_pairs": {
   "checksums": "measure/config/i3pcf_pairs.sha256",
   "master_copy_nersc": "/global/cfs/cdirs/des/mgatti/i3pcf_pairs/pixpoint_8.1.0_planB",
+  "env": "I3PCF_PAIRS_DIR",
+  "production_files": "DESY6_r*.h5, BFD_r*.h5",
   "verify": "measure/slurm/verify_i3pcf_pairs.sh --full <dir>"
- }
+ },
+ "i3pcf_pairs_fd03_v1": {
+  "checksums": "measure/config/i3pcf_pairs_fd03_v1.sha256",
+  "master_copy_nersc": "/global/cfs/cdirs/des/mgatti/i3pcf_pairs/pixpoint_8.1.0_planB_fd03_v1",
+  "env": "I3PCF_PAIRS_FD03_DIR",
+  "production_files": "NGC_fd03_v1_r*.h5, SGC_fd03_v1_r*.h5",
+  "verify": "measure/slurm/verify_i3pcf_pairs.sh --full --list i3pcf_pairs_fd03_v1 <dir>"
+ },
+ "i3pcf_pairs_check_configured": "measure/slurm/verify_i3pcf_pairs.sh [--full] (the files measure.json opens)"
 }

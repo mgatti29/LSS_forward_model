@@ -9,6 +9,7 @@ PYTHON=${PYTHON:-/path/to/gpu_env/bin/python}
 # Megan Zhao's somapy (https://github.com/meganzyf/spherical_st_des, commit recorded in every output)
 export SPHERICAL_ST_REPO=${SPHERICAL_ST_REPO:-/path/to/spherical_st_des}
 export I3PCF_PAIRS_DIR=${I3PCF_PAIRS_DIR:-/path/to/i3pcf_pairs/pixpoint_8.1.0_planB}   # i3PCF: the 16 production pair files, copied + verified (config/I3PCF_PAIRS.md, slurm/verify_i3pcf_pairs.sh --full)
+export I3PCF_PAIRS_FD03_DIR=${I3PCF_PAIRS_FD03_DIR:-/path/to/i3pcf_pairs/pixpoint_8.1.0_planB_fd03_v1}   # i3PCF: the 8 NGC/SGC files of the DECADE C0.3 footprint (statistics.i3pcf.pairs_cut; verify_i3pcf_pairs.sh --full --list i3pcf_pairs_fd03_v1)
 export PYTHONNOUSERSITE=1 PYTHONWARNINGS=ignore PYTHONUNBUFFERED=1
 export PYTHONPATH=$LFM${PYTHONPATH:+:$PYTHONPATH}
 export XLA_PYTHON_CLIENT_PREALLOCATE=false                   # JAX allocates on demand (ducc's CUDA scratch lives outside its pool)

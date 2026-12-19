@@ -1,0 +1,146 @@
+{
+ "data/NGC": {
+  "n": 218,
+  "hash_changed": true,
+  "rel_norm": 0.01846173033999114,
+  "median_abs_rel": 0.017485758389861855,
+  "max_abs_rel": 1.6641768587712202,
+  "mean_signed_rel": -0.02416999027397463,
+  "per_scale": {
+   "70": {
+    "rel_norm": 0.01911566153574499,
+    "median_abs_rel": 0.017827827247270153,
+    "mean_signed_rel": -0.011502804296603986
+   },
+   "50": {
+    "rel_norm": 0.01902421663084569,
+    "median_abs_rel": 0.018743141472786412,
+    "mean_signed_rel": -0.050805526197248235
+   },
+   "30": {
+    "rel_norm": 0.018106968852092314,
+    "median_abs_rel": 0.0164859288448228,
+    "mean_signed_rel": -0.017013093971294354
+   },
+   "110": {
+    "rel_norm": 0.005363840915152908,
+    "median_abs_rel": 0.005300329673439691,
+    "mean_signed_rel": -0.00378115602419388
+   }
+  },
+  "patch_old_vs_pilot_identical": true,
+  "patch_new_vs_measure_gpu_identical": true,
+  "patch_old_vs_pilot_max_abs_rel": 0.0,
+  "patch_new_vs_measure_gpu_max_abs_rel": 0.0
+ },
+ "data/SGC": {
+  "n": 218,
+  "hash_changed": true,
+  "rel_norm": 0.03412541782837523,
+  "median_abs_rel": 0.030696379523590743,
+  "max_abs_rel": 1.4534390874971606,
+  "mean_signed_rel": -0.024514934923562617,
+  "per_scale": {
+   "70": {
+    "rel_norm": 0.03157674018893051,
+    "median_abs_rel": 0.029844783676013398,
+    "mean_signed_rel": -0.029330285440772277
+   },
+   "50": {
+    "rel_norm": 0.032260719412870155,
+    "median_abs_rel": 0.027839690116946824,
+    "mean_signed_rel": -0.040349939924699034
+   },
+   "30": {
+    "rel_norm": 0.0350890170854203,
+    "median_abs_rel": 0.040223404666170005,
+    "mean_signed_rel": -0.0030825514320697543
+   },
+   "110": {
+    "rel_norm": 0.02017003698335909,
+    "median_abs_rel": 0.02452494725144543,
+    "mean_signed_rel": -0.01803311010441829
+   }
+  },
+  "patch_old_vs_pilot_identical": true,
+  "patch_new_vs_measure_gpu_identical": true,
+  "patch_old_vs_pilot_max_abs_rel": 0.0,
+  "patch_new_vs_measure_gpu_max_abs_rel": 0.0
+ },
+ "mock_halo_b0_r0/NGC": {
+  "n": 218,
+  "hash_changed": true,
+  "rel_norm": 0.020704157593148823,
+  "median_abs_rel": 0.018033568329274177,
+  "max_abs_rel": 7.4411358276514346,
+  "mean_signed_rel": -0.029077121678091056,
+  "per_scale": {
+   "70": {
+    "rel_norm": 0.018794238710390116,
+    "median_abs_rel": 0.01793151597976557,
+    "mean_signed_rel": 0.060193010131861895
+   },
+   "50": {
+    "rel_norm": 0.01926219759536913,
+    "median_abs_rel": 0.018112938693011605,
+    "mean_signed_rel": -0.1365929041370098
+   },
+   "30": {
+    "rel_norm": 0.02114959632904353,
+    "median_abs_rel": 0.01958293817065476,
+    "mean_signed_rel": -0.04375753627573667
+   },
+   "110": {
+    "rel_norm": 0.004749835656111019,
+    "median_abs_rel": 0.004822150935129294,
+    "mean_signed_rel": -0.004118453862152531
+   }
+  },
+  "patch_old_vs_pilot_identical": true,
+  "patch_new_vs_measure_gpu_identical": true,
+  "patch_old_vs_pilot_max_abs_rel": 0.0,
+  "patch_new_vs_measure_gpu_max_abs_rel": 0.0
+ },
+ "mock_halo_b0_r0/SGC": {
+  "n": 218,
+  "hash_changed": true,
+  "rel_norm": 0.030363273709212605,
+  "median_abs_rel": 0.028420953620291522,
+  "max_abs_rel": 1.2820852794541453,
+  "mean_signed_rel": -0.013997343328369079,
+  "per_scale": {
+   "70": {
+    "rel_norm": 0.02826070538194952,
+    "median_abs_rel": 0.025799319377814496,
+    "mean_signed_rel": 0.004628049432608872
+   },
+   "50": {
+    "rel_norm": 0.03402427638117137,
+    "median_abs_rel": 0.030490741639988026,
+    "mean_signed_rel": -0.037348197422836404
+   },
+   "30": {
+    "rel_norm": 0.03008399491267318,
+    "median_abs_rel": 0.03097861855967025,
+    "mean_signed_rel": -0.020288790005001063
+   },
+   "110": {
+    "rel_norm": 0.013293259076028813,
+    "median_abs_rel": 0.012887028566195821,
+    "mean_signed_rel": 0.023869151253769497
+   }
+  },
+  "patch_old_vs_pilot_identical": true,
+  "patch_new_vs_measure_gpu_identical": true,
+  "patch_old_vs_pilot_max_abs_rel": 0.0,
+  "patch_new_vs_measure_gpu_max_abs_rel": 0.0
+ },
+ "data/DESY6": {
+  "bit_identical": true,
+  "hashes_identical": true
+ },
+ "data/BFD": {
+  "bit_identical": true,
+  "hashes_identical": true
+ }
+}

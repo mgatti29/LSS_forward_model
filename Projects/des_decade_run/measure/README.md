@@ -180,7 +180,9 @@ i3PCF). `--stats dst`, `--stats i3pcf` or `--stats dst i3pcf` (production plan):
   hash already exist are skipped (`--rerun` forces).
 * `--data DATA_DIR` measures the observed samples of `make_data_maps.py` with the same configuration.
 * **i3PCF (production since 2026-12-08, `--stats i3pcf`):** the historical estimator (run_i3pcf.py,
-  PixPoint 8.1.0) on the fixed pair geometry of each sample (`$I3PCF_PAIRS_DIR/<SAMPLE>_r<theta_Q>.h5`); DESY6/SGC/NGC:
+  PixPoint 8.1.0) on the fixed pair geometry of each sample (`$I3PCF_PAIRS_DIR/<SAMPLE>_r<theta_Q>.h5`; NGC/SGC since
+  2026-12-19 `$I3PCF_PAIRS_FD03_DIR/<SAMPLE>_fd03_v1_r<theta_Q>.h5`, the same geometry with the aperture areas of the
+  C0.3 footprint, `statistics.i3pcf.pairs_cut`, `config/I3PCF_PAIRS.md`); DESY6/SGC/NGC:
   footprint and pixel weights from the weighted catalogue; BFD: union of the N >= 3 pixels, weights = galaxy counts N
   (`statistics.i3pcf.footprint`). Inputs `measure_mocks.i3pcf_inputs` (mean subtraction as the maps; non-finite pixels
   get weight 0; same rejection threshold), identical for mocks and data.
@@ -239,11 +241,13 @@ The GPU estimators are frozen (dST: `DST_DEFAULT`; i3PCF: band-limited, `statist
 
 1. **Environment:** `slurm/build_gpu_env.sh` (JAX cuda12, ducc0 with CUDA SHTs, pixell `jax` branch, somapy 4774821,
    cupy, PixPoint 8.1.0; asserts the versions), then copy `slurm/env_gpu_template.sh` to the site and set `LFM`
-   (GitHub main), `PYTHON`, `SPHERICAL_ST_REPO`, `I3PCF_PAIRS_DIR`, caches on scratch, `MOCKS_BASE`, `STATS_BASE`.
+   (GitHub main), `PYTHON`, `SPHERICAL_ST_REPO`, `I3PCF_PAIRS_DIR`, `I3PCF_PAIRS_FD03_DIR`, caches on scratch,
+   `MOCKS_BASE`, `STATS_BASE`.
    Requirements and memory budget: `slurm/GPU_ENVIRONMENT.md`.
-2. **Pair files (i3PCF):** transfer the 16 files from the NERSC master copy and run
-   `slurm/verify_i3pcf_pairs.sh --full DIR` once (SHA-256, `config/i3pcf_pairs.sha256`). Never regenerate them
-   (a rebuild gives different patches). `submit_measure_gpu.sh` checks existence and sizes before each i3PCF job.
+2. **Pair files (i3PCF):** transfer the DESY6/BFD files of the NERSC master copy and the 8 NGC/SGC `fd03_v1` files
+   (`config/I3PCF_PAIRS.md`) and run `slurm/verify_i3pcf_pairs.sh --full` once (SHA-256 of exactly the files
+   `measure.json` opens; `config/i3pcf_pairs*.sha256`). Never regenerate them (a rebuild gives different patches).
+   `submit_measure_gpu.sh` checks existence and sizes before each i3PCF job.
 3. **Manifests:** `MOCKS_BASE=... bash slurm/make_manifest.sh SUITE 80`: chunks of ~80 simulations per job. Each GPU
    loads its samples' pair geometries once per job (~100 s per scale group, loads serialised per node, ~10-15 min
    per job) and the JAX compilation once per process, so large chunks amortise them. Expected cost per simulation

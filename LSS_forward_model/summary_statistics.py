@@ -261,33 +261,71 @@ def local_extrema(field, pixels, nbr):
     return v[peak], v[trough]
 
 
-def minkowski_geometry(mask):
-    """Pixels kept by the fast MF estimator (all 4 direct neighbours W, N, E, S exist and are in the mask; the pixel
-    itself need not be) and their neighbours, as in production; depends on the mask only."""
+MF_PIXELS = ('historical', 'interior', 'interior2')
+
+
+def minkowski_geometry(mask, pixels='historical'):
+    """Pixels of the fast MF estimator and their 4 direct neighbours (W, N, E, S); depends on the mask only.
+
+    pixels = 'historical' (production minkowski_healpy_estats_fast, the default): every pixel whose 4 neighbours exist
+             and are in the mask, the pixel itself need NOT be: masked centre pixels (holes, notches) enter V0/V1/V2
+             with their Kaiser-Squires leakage value; first derivatives are taken on that set and the second
+             derivatives at its edge read a zero first derivative of a neighbour outside it.
+             'interior': the centre pixel AND its 4 neighbours in the mask (no masked value enters V0 or V1).
+             'interior2': 'interior' pixels whose 4 neighbours are also 'interior' pixels: every first derivative used
+             by the second derivatives (V2) is computed from mask values only.
+    Returns (ran, nb4) for 'historical' / 'interior' (derivatives and output on the same set) and
+    (ran, nb4, dran, dnb4) for 'interior2' (first derivatives on dran, output on ran)."""
+    if pixels not in MF_PIXELS:
+        raise ValueError(f'minkowski pixels must be one of {MF_PIXELS}, not {pixels!r}')
+    mask = np.asarray(mask, bool)
     nside = hp.npix2nside(mask.size)
     p = np.flatnonzero(mask)
-    nb = hp.get_all_neighbours(nside, p)
-    ran = np.unique(np.concatenate([p, nb[nb >= 0]]))          # superset: mask pixels and their neighbours
+    if pixels == 'historical':
+        nb = hp.get_all_neighbours(nside, p)
+        ran = np.unique(np.concatenate([p, nb[nb >= 0]]))      # superset: mask pixels and their neighbours
+    else:
+        ran = p
     nb4 = hp.get_all_neighbours(nside, ran)[[1, 3, 5, 7]]
     valid = np.all(nb4 >= 0, axis=0) & np.all(mask[nb4.clip(min=0)], axis=0)
-    return ran[valid], nb4[:, valid]
+    ran, nb4 = ran[valid], nb4[:, valid]
+    if pixels != 'interior2':
+        return ran, nb4
+    inner = np.zeros(mask.size, bool)
+    inner[ran] = True
+    keep = np.all(inner[nb4], axis=0)
+    return ran[keep], nb4[:, keep], ran, nb4
 
 
-def minkowski_fast(kappa, mask, nu_min=-3.5, nu_max=3.5, n_bins=14, eps=1e-30, geometry=None):
-    """Production minkowski_healpy_estats_fast (float32, unscaled 4-neighbour finite differences, identical results);
-    geometry = minkowski_geometry(mask) can be reused for all maps with that mask.  Returns (centres, V0, V1, V2)."""
+MF_NORMALISATION = ('mask', 'pixels')
+
+
+def minkowski_fast(kappa, mask, nu_min=-3.5, nu_max=3.5, n_bins=14, eps=1e-30, geometry=None, pixels='historical',
+                   normalisation='mask'):
+    """Production minkowski_healpy_estats_fast (float32, unscaled 4-neighbour finite differences, identical results
+    with pixels='historical', normalisation='mask'); geometry = minkowski_geometry(mask, pixels) can be reused for all
+    maps with that mask (it then defines the pixel set).  The field is standardised by the mean and std of the mask
+    pixels (normalisation='mask', production) or of the output pixels themselves ('pixels': V0 is then exactly
+    self-standardised, the CCDF of the counted pixels in units of their own rms); V0(nu) is the number of output
+    pixels with field >= nu.  Returns (centres, V0, V1, V2)."""
+    if normalisation not in MF_NORMALISATION:
+        raise ValueError(f'minkowski normalisation must be one of {MF_NORMALISATION}, not {normalisation!r}')
     kappa = np.asarray(kappa, dtype=np.float32)
     finite = np.isfinite(kappa)
     if not finite.all():
         mask, geometry = mask & finite, None
-    mu = np.mean(kappa[mask])
-    sig = np.std(kappa[mask])
+    mask = np.asarray(mask, bool)
+    geometry = minkowski_geometry(mask, pixels) if geometry is None else geometry
+    ran, nb4 = geometry[:2]
+    ref = kappa[mask] if normalisation == 'mask' else kappa[ran]
+    mu = np.mean(ref)
+    sig = np.std(ref)
     field = ((kappa - mu)/sig).astype(np.float32)
-    ran, nb4 = minkowski_geometry(mask) if geometry is None else geometry
+    dran, dnb4 = geometry[2:] if len(geometry) == 4 else geometry[:2]
     d_phi = np.zeros(kappa.size, np.float32)
     d_theta = np.zeros(kappa.size, np.float32)
-    d_phi[ran] = -field[nb4[0]] + field[nb4[2]]
-    d_theta[ran] = -field[nb4[3]] + field[nb4[1]]
+    d_phi[dran] = -field[dnb4[0]] + field[dnb4[2]]
+    d_theta[dran] = -field[dnb4[3]] + field[dnb4[1]]
     d_phi_theta = -d_phi[nb4[3]] + d_phi[nb4[1]]
     d_theta_theta = -d_theta[nb4[3]] + d_theta[nb4[1]]
     d_phi_phi = -d_phi[nb4[0]] + d_phi[nb4[2]]

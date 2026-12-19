@@ -12,7 +12,7 @@ The manifest (hypatia/manifest_lpor_v2.json, committed) records, with size and s
   measurement   the measurement configuration and its frozen products in git (PDF normalisation and extrema edges
                 reference/v1, mean-shear weights v1) and the i3PCF pair-file checksum list (pair files: see
                 measure/config/I3PCF_PAIRS.md, they are transferred separately and checked with
-                slurm/verify_i3pcf_pairs.sh);
+                slurm/verify_i3pcf_pairs.sh) and the DECADE C0.3 pair-file list (i3pcf_pairs_fd03_v1);
   code          the git commit of the checkout the manifest was built from.
 verify recomputes every checksum and fails (exit 1) on any mismatch or missing file; --quick checks sizes only.
 The SC products and the configured sha256 must also agree with config/sc_priors.json, config/decade_fd_mask.json and
@@ -34,6 +34,7 @@ CONFIG = ['config/sc_priors.json', 'config/sc_priors_historical.json', 'config/d
           'config/large_inputs.json', 'config/samples.json', 'config/ia_priors.json', 'make_mocks.py',
           'footprint_cut.py', 'hypatia/campaign_lpor_v2.conf', 'hypatia/env.sh', 'hypatia/node_settings.sh']
 MEASURE = ['measure/config/measure.json', 'measure/config/i3pcf_pairs.sha256', 'measure/config/i3pcf_pairs.size',
+           'measure/config/i3pcf_pairs_fd03_v1.sha256', 'measure/config/i3pcf_pairs_fd03_v1.size',
            *[f'measure/config/reference/v1/{s}_{k}.npz' for s in ('DESY6', 'BFD', 'NGC', 'SGC')
              for k in ('pdf_norm', 'extrema_edges')],
            'measure/config/reference/v1/provenance.json',
@@ -92,7 +93,14 @@ def build(args):
            'measurement': {p: entry(RUN/p) for p in MEASURE},
            'i3pcf_pairs': {'checksums': 'measure/config/i3pcf_pairs.sha256',
                            'master_copy_nersc': '/global/cfs/cdirs/des/mgatti/i3pcf_pairs/pixpoint_8.1.0_planB',
-                           'verify': 'measure/slurm/verify_i3pcf_pairs.sh --full <dir>'}}
+                           'env': 'I3PCF_PAIRS_DIR', 'production_files': 'DESY6_r*.h5, BFD_r*.h5',
+                           'verify': 'measure/slurm/verify_i3pcf_pairs.sh --full <dir>'},
+           'i3pcf_pairs_fd03_v1': {'checksums': 'measure/config/i3pcf_pairs_fd03_v1.sha256',
+                                   'master_copy_nersc':
+                                       '/global/cfs/cdirs/des/mgatti/i3pcf_pairs/pixpoint_8.1.0_planB_fd03_v1',
+                                   'env': 'I3PCF_PAIRS_FD03_DIR', 'production_files': 'NGC_fd03_v1_r*.h5, SGC_fd03_v1_r*.h5',
+                                   'verify': 'measure/slurm/verify_i3pcf_pairs.sh --full --list i3pcf_pairs_fd03_v1 <dir>'},
+           'i3pcf_pairs_check_configured': 'measure/slurm/verify_i3pcf_pairs.sh [--full] (the files measure.json opens)'}
     out = HERE/args.out
     out.write_text(json.dumps(man, indent=1) + '\n')
     print(f'wrote {out}: {len(prod)} SC products, {len(CONFIG)} config, {len(MEASURE)} measurement files; '

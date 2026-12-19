@@ -1,0 +1,107 @@
+[
+ {
+  "file": "NGC_fd03_v1_r30.h5",
+  "differ": [
+   "Q_patch_area"
+  ],
+  "attrs_differ": [
+   "/:lfm_footprint_cut",
+   "/:lfm_modified",
+   "/:lfm_source_file",
+   "/:lfm_source_sha256",
+   "/:lfm_version"
+  ]
+ },
+ {
+  "file": "NGC_fd03_v1_r50.h5",
+  "differ": [
+   "Q_patch_area"
+  ],
+  "attrs_differ": [
+   "/:lfm_footprint_cut",
+   "/:lfm_modified",
+   "/:lfm_source_file",
+   "/:lfm_source_sha256",
+   "/:lfm_version"
+  ]
+ },
+ {
+  "file": "NGC_fd03_v1_r70.h5",
+  "differ": [
+   "Q_patch_area"
+  ],
+  "attrs_differ": [
+   "/:lfm_footprint_cut",
+   "/:lfm_modified",
+   "/:lfm_source_file",
+   "/:lfm_source_sha256",
+   "/:lfm_version"
+  ]
+ },
+ {
+  "file": "NGC_fd03_v1_r110.h5",
+  "differ": [
+   "Q_patch_area"
+  ],
+  "attrs_differ": [
+   "/:lfm_footprint_cut",
+   "/:lfm_modified",
+   "/:lfm_source_file",
+   "/:lfm_source_sha256",
+   "/:lfm_version"
+  ]
+ },
+ {
+  "file": "SGC_fd03_v1_r30.h5",
+  "differ": [
+   "Q_patch_area"
+  ],
+  "attrs_differ": [
+   "/:lfm_footprint_cut",
+   "/:lfm_modified",
+   "/:lfm_source_file",
+   "/:lfm_source_sha256",
+   "/:lfm_version"
+  ]
+ },
+ {
+  "file": "SGC_fd03_v1_r50.h5",
+  "differ": [
+   "Q_patch_area"
+  ],
+  "attrs_differ": [
+   "/:lfm_footprint_cut",
+   "/:lfm_modified",
+   "/:lfm_source_file",
+   "/:lfm_source_sha256",
+   "/:lfm_version"
+  ]
+ },
+ {
+  "file": "SGC_fd03_v1_r70.h5",
+  "differ": [
+   "Q_patch_area"
+  ],
+  "attrs_differ": [
+   "/:lfm_footprint_cut",
+   "/:lfm_modified",
+   "/:lfm_source_file",
+   "/:lfm_source_sha256",
+   "/:lfm_version"
+  ]
+ },
+ {
+  "file": "SGC_fd03_v1_r110.h5",
+  "differ": [
+   "Q_patch_area"
+  ],
+  "attrs_differ": [
+   "/:lfm_footprint_cut",
+   "/:lfm_modified",
+   "/:lfm_source_file",
+   "/:lfm_source_sha256",
+   "/:lfm_version"
+  ]
+ }
+]
+ALL OK
