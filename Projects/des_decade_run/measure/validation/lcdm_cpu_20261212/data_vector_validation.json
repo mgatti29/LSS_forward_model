@@ -1,0 +1,131 @@
+{
+ "file": "/global/cfs/cdirs/m5099/des_decade_run_outputs/measurements/lcdm/cpu/data/data_maps/DES_DECADE_v1/stats_data_b0_r0.npz",
+ "checks": {
+  "DESY6/moments": {
+   "mock_hash_match": true,
+   "labels_match": true,
+   "finite": true,
+   "n": 210
+  },
+  "DESY6/peaks": {
+   "mock_hash_match": true,
+   "labels_match": true,
+   "finite": true,
+   "n": 2940,
+   "totals_labels_match": true
+  },
+  "DESY6/minkowski": {
+   "mock_hash_match": true,
+   "labels_match": true,
+   "finite": true,
+   "n": 4410
+  },
+  "DESY6/pdf": {
+   "mock_hash_match": true,
+   "labels_match": true,
+   "finite": true,
+   "n": 2520
+  },
+  "DESY6/cumulants": {
+   "mock_hash_match": true,
+   "labels_match": true,
+   "finite": true,
+   "n": 315
+  },
+  "BFD/moments": {
+   "mock_hash_match": true,
+   "labels_match": true,
+   "finite": true,
+   "n": 210
+  },
+  "BFD/peaks": {
+   "mock_hash_match": true,
+   "labels_match": true,
+   "finite": true,
+   "n": 2940,
+   "totals_labels_match": true
+  },
+  "BFD/minkowski": {
+   "mock_hash_match": true,
+   "labels_match": true,
+   "finite": true,
+   "n": 4410
+  },
+  "BFD/pdf": {
+   "mock_hash_match": true,
+   "labels_match": true,
+   "finite": true,
+   "n": 2520
+  },
+  "BFD/cumulants": {
+   "mock_hash_match": true,
+   "labels_match": true,
+   "finite": true,
+   "n": 315
+  },
+  "SGC/moments": {
+   "mock_hash_match": true,
+   "labels_match": true,
+   "finite": true,
+   "n": 210
+  },
+  "SGC/peaks": {
+   "mock_hash_match": true,
+   "labels_match": true,
+   "finite": true,
+   "n": 2940,
+   "totals_labels_match": true
+  },
+  "SGC/minkowski": {
+   "mock_hash_match": true,
+   "labels_match": true,
+   "finite": true,
+   "n": 4410
+  },
+  "SGC/pdf": {
+   "mock_hash_match": true,
+   "labels_match": true,
+   "finite": true,
+   "n": 2520
+  },
+  "SGC/cumulants": {
+   "mock_hash_match": true,
+   "labels_match": true,
+   "finite": true,
+   "n": 315
+  },
+  "NGC/moments": {
+   "mock_hash_match": true,
+   "labels_match": true,
+   "finite": true,
+   "n": 210
+  },
+  "NGC/peaks": {
+   "mock_hash_match": true,
+   "labels_match": true,
+   "finite": true,
+   "n": 2940,
+   "totals_labels_match": true
+  },
+  "NGC/minkowski": {
+   "mock_hash_match": true,
+   "labels_match": true,
+   "finite": true,
+   "n": 4410
+  },
+  "NGC/pdf": {
+   "mock_hash_match": true,
+   "labels_match": true,
+   "finite": true,
+   "n": 2520
+  },
+  "NGC/cumulants": {
+   "mock_hash_match": true,
+   "labels_match": true,
+   "finite": true,
+   "n": 315
+  }
+ },
+ "all_ok": true,
+ "code": null
+}

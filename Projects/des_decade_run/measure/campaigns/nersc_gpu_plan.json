@@ -1,0 +1,32 @@
+{
+ "_doc": "NERSC GPU campaign: statistics assigned to NERSC (release_check.py). dst = directional scattering transform; i3pcf = integrated 3PCF (band-limited 50 <= l <= 2000, per-scale entries in stats_gpu_i3pcf_<SET>_*.npz), both for the four samples. Mocks are kept until every listed statistic is measured with the current hash. The CPU statistics are measured on LADON (cpu: null here).",
+ "config": "config/measure.json",
+ "cpu": null,
+ "gpu": {
+  "out": "$STATS_BASE/production",
+  "sets": [
+   "DESY6",
+   "BFD",
+   "SGC",
+   "NGC"
+  ],
+  "stats": [
+   "dst",
+   "i3pcf"
+  ]
+ },
+ "models": [
+  "halo",
+  "nla"
+ ],
+ "baryons": [
+  0,
+  1
+ ],
+ "rots": [
+  0,
+  1,
+  2,
+  3
+ ]
+}

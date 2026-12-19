@@ -1,0 +1,24 @@
+$PY -u compress.py --samples DESY6 --stats minkowski --ia nla --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples BFD --stats minkowski --ia nla --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples SGC --stats minkowski --ia nla --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples NGC --stats minkowski --ia nla --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples DESY6 --stats minkowski --ia halo --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples BFD --stats minkowski --ia halo --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples SGC --stats minkowski --ia halo --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples NGC --stats minkowski --ia halo --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples DESY6 --stats minkowski --ia mixed --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples BFD --stats minkowski --ia mixed --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples SGC --stats minkowski --ia mixed --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples NGC --stats minkowski --ia mixed --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples DESY6 --stats mom2 minkowski --ia nla --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples BFD --stats mom2 minkowski --ia nla --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples SGC --stats mom2 minkowski --ia nla --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples NGC --stats mom2 minkowski --ia nla --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples DESY6 --stats mom2 minkowski --ia halo --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples BFD --stats mom2 minkowski --ia halo --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples SGC --stats mom2 minkowski --ia halo --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples NGC --stats mom2 minkowski --ia halo --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples DESY6 --stats mom2 minkowski --ia mixed --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples BFD --stats mom2 minkowski --ia mixed --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples SGC --stats mom2 minkowski --ia mixed --method mse_joint --targets nuis --pca 96
+$PY -u compress.py --samples NGC --stats mom2 minkowski --ia mixed --method mse_joint --targets nuis --pca 96

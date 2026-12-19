@@ -1,0 +1,32 @@
+{
+ "_doc": "CESGA GPU campaign (to follow the CPU production; mocks may be transferred again): same GPU statistics as NERSC: dst = directional scattering transform; i3pcf = band-limited integrated 3PCF from the copied pair files (config/I3PCF_PAIRS.md). Either can be dropped from gpu.stats to measure the other alone. cpu: null (the CESGA CPU statistics have their own plan).",
+ "config": "config/measure.json",
+ "cpu": null,
+ "gpu": {
+  "out": "$STATS_BASE/production",
+  "sets": [
+   "DESY6",
+   "BFD",
+   "SGC",
+   "NGC"
+  ],
+  "stats": [
+   "dst",
+   "i3pcf"
+  ]
+ },
+ "models": [
+  "halo",
+  "nla"
+ ],
+ "baryons": [
+  0,
+  1
+ ],
+ "rots": [
+  0,
+  1,
+  2,
+  3
+ ]
+}

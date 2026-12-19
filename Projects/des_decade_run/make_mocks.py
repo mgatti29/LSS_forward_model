@@ -38,6 +38,20 @@ Seeds are stable hashes of (simulation id, purpose, b, r, sample), so a re-run r
 usage: make_mocks.py SIM [--out DIR] [--models halo nla] [--samples DESY6 BFD NGC SGC] [--baryons 0 1]
                          [--rots 0 1 2 3] [--stage all|prep|baryons|mocks] [--halo-catalog PATH]
                          [--fof-tar PATH] [--lightcone-tar PATH] [--no-kappa-cmb] [--cleanup]
+                         [--sc-prescription production|historical] [--[no-]decade-fd-mask] [--sc-noise-norm ...]
+                         [--sc-priors ...]
+
+Source clustering (SC): the production prescription (default, config/sc_priors.json, 'lpor_v2', user decision
+2026-12-18) removes the observed SC from the rotated-noise maps with the precomputed LPO-r products, injects the
+simulated SC of this simulation's density field and normalises the noise variance analytically per realisation and
+bin (sc_noise_norm 'lpor', no kurtosis matching); SC bias drawn from the per-bin box of the config; DECADE NGC/SGC on
+the permanent C0.3 footprint (config/decade_fd_mask.json).  --sc-prescription historical reproduces des_decade_v0.3
+(config/sc_priors_historical.json: U[0.8, 1.7], calibrated SC noise for mdet/DECADE, analytic for BFD count, uncut
+footprint) bit for bit.  An output directory holds one prescription only (sc_prescription.json, written by the mocks
+stage; directories with mocks written before this file existed are historical): use a separate --out for each.
+The SC products (sc_removal_*.npz, decade_fd03_mask_*.npz) are read from $DES_DECADE_SC_PRODUCTS (default the NERSC
+v2/production directory) and checked against their sha256.
+
 """
 import argparse
 import copy
@@ -69,7 +83,9 @@ from LSS_forward_model.maps import (apply_nz_shifts_and_build_shells, build_shel
                                     compute_lensing_fields, convert_to_pix_coord, draw_params_from_specs,
                                     rotate_and_rebin, fork_pool, baryonify_density_shells, load_or_save_updated_params,
                                     make_kappa_cmb)
-from LSS_forward_model.source_clustering import fracdet_map, load_SC_calibration       # noqa: E402
+from LSS_forward_model.source_clustering import (fracdet_map, load_SC_calibration, load_sc_removal,  # noqa: E402
+                                                sc_removal_attach)
+import footprint_cut                                                                    # noqa: E402
 
 NSIDE = 1024
 Z_MAX_IA = 2.0
@@ -77,7 +93,8 @@ LOG10_MASS_IA = 12.0
 CONFIG = HERE/'config'
 SAMPLES_CFG = json.loads((CONFIG/'samples.json').read_text())
 IA_CFG = json.loads((CONFIG/'ia_priors.json').read_text())
-SC_CFG = json.loads((CONFIG/'sc_priors.json').read_text())
+SC_CONFIGS = {'production': 'sc_priors.json', 'historical': 'sc_priors_historical.json'}
+SC_CFG = json.loads((CONFIG/SC_CONFIGS['production']).read_text())        # set in main (--sc-prescription)
 INPUTS_CFG = json.loads((CONFIG/'large_inputs.json').read_text())
 STAGE = Path(os.environ.get('DES_DECADE_INPUTS', '/global/cfs/cdirs/m5099/des_decade_run_inputs'))
 # baryonification (stage baryons): halos with z < 1 and FoF M > 10^13 Msun (physical Msun: the FoF masses are
@@ -165,11 +182,16 @@ def load_or_draw(path, draw):
 # ------------------------------------------------------------------------------------------------------------
 
 class Sample:
-    def __init__(self, name):
+    def __init__(self, name, fd_mask=None):
         self.name = name
         self.cfg = SAMPLES_CFG['samples'][name]
         self.is_bfd = name == 'BFD'
         self.cats = np.load(large_input(self.cfg['catalogue']['large_inputs']), allow_pickle=True).item()
+        self.fd_mask = fd_mask           # optional permanent footprint cut (DECADE C0.3, footprint_cut.py; default None)
+        if fd_mask is not None:
+            self.cats, cut = footprint_cut.cut_catalogue(self.cats, fd_mask)
+            log(f'{name}: footprint cut {fd_mask}: removed ' +
+                ', '.join(f"{v['n_removed']:,}/{v['n_before']:,}" for v in cut['bins'].values()) + ' objects per bin')
         self.ntomo = len(self.cats)
         self._footprints = {}
         self.sc = load_SC_calibration(HERE/self.cfg['sc_calibration'])
@@ -205,6 +227,28 @@ class Sample:
             mean = np.load(HERE/nzm['nz'], allow_pickle=True).item()
             self.nzm = {'z_rebinned': np.asarray(mean['z_rebinned']), 'nz_rebinned': np.asarray(mean['nz_rebinned'])}
         log(f'{name}: {self.bin_counts.sum():,} objects in {self.ntomo} bins, fsky {self.fsky:.4f}')
+
+    def setup_sc(self, sc_noise_norm):
+        """Data-derived SC products of the 'lpor' prescription, loaded (sha256-checked) and attached to the catalogue
+        ONCE per run (before the workers are forked: shared copy-on-write): per mock only the simulation-dependent
+        modulation and the analytic normalisation are computed."""
+        self.sc_removal, self.sc_removal_info = None, None
+        if sc_noise_norm != 'lpor':
+            return
+        spec = SC_CFG.get('sc_removal', {}).get(self.name)
+        if spec is None:
+            raise ValueError(f"sc_noise_norm='lpor' is not validated for {self.name} (no sc_removal product)")
+        if spec.get('footprint_cut') and self.fd_mask is None:
+            raise ValueError(f'{self.name}: the sc_removal product {spec["file"]} is built on the DECADE C0.3 footprint: '
+                             'run with the footprint cut (default; not --no-decade-fd-mask)')
+        if self.fd_mask is not None and not spec.get('footprint_cut'):
+            raise ValueError(f'{self.name}: the sc_removal product {spec["file"]} is built on the uncut footprint')
+        t0 = time.time()
+        path = footprint_cut.resolve_product(SC_CFG['products_dir'], spec['file'], spec['sha256'])
+        prod = load_sc_removal(path)
+        self.sc_removal = prod if self.is_bfd else sc_removal_attach(prod, self.cats, NSIDE)
+        self.sc_removal_info = dict(file=spec['file'], sha256=spec['sha256'], version=prod['version'])
+        log(f'{self.name}: SC removal product {path} ({prod["version"]}) attached in {time.time() - t0:.1f} s')
 
     def footprint(self, rot):
         """Boolean NSIDE-32 map (simulation frame) of the rotated footprint, dilated by FOOTPRINT_RINGS rings."""
@@ -258,7 +302,7 @@ class Sample:
         else:
             out.update(dz=rng.normal(nzm['dz_mean'], nzm['dz_sigma']),
                        dm=1. + rng.normal(nzm['m_mean'], nzm['m_sigma']))
-        lo, hi = SC_CFG['bias_sc']['range']
+        lo, hi = bias_sc_box(self.name, self.ntomo).T
         out['bias_sc'] = rng.uniform(lo, hi, self.ntomo)
         lo, hi = SC_CFG['bias_sc_slope']['range']
         out['bias_sc_slope'] = rng.uniform(lo, hi, self.ntomo)
@@ -276,6 +320,20 @@ class Sample:
                 nz[:, -1] = 0.
             return np.asarray(z), nz
         return self.nzm['z_rebinned'], self.nzm['nz_rebinned']
+
+
+def bias_sc_box(name, ntomo):
+    """(ntomo, 2) SC bias prior box: config bias_sc.range_per_bin (list per bin, or {sample: list}) or the common
+    bias_sc.range of every bin (historical)."""
+    b = SC_CFG['bias_sc']
+    if 'range_per_bin' in b:
+        r = b['range_per_bin'][name] if isinstance(b['range_per_bin'], dict) else b['range_per_bin']
+        box = np.asarray(r, dtype=float)
+    else:
+        box = np.tile(np.asarray(b['range'], dtype=float), (ntomo, 1))
+    if box.shape != (ntomo, 2) or np.any(box[:, 0] >= box[:, 1]):
+        raise ValueError(f'invalid SC bias box for {name}: {box.tolist()}')
+    return box
 
 
 def shells_for(sample, nuisance, shells_info):
@@ -331,13 +389,30 @@ def base_parameters(sims_parameters, sample, nuisance, rot):
     return p
 
 
-def make_mock(sample, model, ia, halo_IA, sims_parameters, nuisance, zeff, ngal, cosmo_bundle, fields, rot):
+def make_mock(sample, model, ia, halo_IA, sims_parameters, nuisance, zeff, ngal, cosmo_bundle, fields, rot,
+              sc_noise_norm=None):
     """Full-sky mock maps of one sample + the fraction of pixels with var_IA > var_noise per bin."""
     p = base_parameters(sims_parameters, sample, nuisance, rot)
     if model == 'nla':
         p.update(A_IA=ia['A_IA'], eta_IA=ia['eta_IA'])
     kwargs = dict(noise_model='poisson', IA_model='halo' if model == 'halo' else 'NLA',
                   halo_IA=halo_IA if model == 'halo' else None)
+    if sample.is_bfd and sc_noise_norm == 'calibrated':  # the BFD count path has no calibrated option (= default)
+        sc_noise_norm = None
+    if sc_noise_norm is not None:                        # optional SC noise normalisation (default: unchanged)
+        kwargs['sc_noise_norm'] = sc_noise_norm
+        p['sc_noise_norm'] = sc_noise_norm
+    if sc_noise_norm == 'lpor':                          # precomputed observed-SC removal product (Sample.setup_sc)
+        if sample.sc_removal is None:
+            raise ValueError(f'{sample.name}: sc_removal product not loaded (Sample.setup_sc)')
+        kwargs['sc_removal'] = sample.sc_removal
+        p['sc_removal'] = dict(sample.sc_removal_info)
+    if 'prescription' in SC_CFG and SC_CFG['prescription'] != 'historical':   # provenance (historical: unchanged)
+        p['sc_prescription'] = SC_CFG['prescription']
+        p['bias_sc_prior'] = bias_sc_box(sample.name, sample.ntomo).tolist()
+    if sample.fd_mask is not None:                       # footprint cut (historical uncut footprint: no key)
+        p['decade_fd_mask'] = str(sample.fd_mask)
+        p['decade_fd_mask_sha256'] = footprint_cut.load_mask(sample.fd_mask)[1]['sha256']
     if model == 'halo':                                  # local IA cap, per-pixel self term (config ia_cap)
         cap = IA_CFG['halo']['ia_cap']
         kwargs.update(ia_cap_alpha=cap['alpha'])
@@ -356,6 +431,9 @@ def make_mock(sample, model, ia, halo_IA, sims_parameters, nuisance, zeff, ngal,
                                  include_SC=True, compact_savings=False, **kwargs)
         mask_key = None
     out, frac = {}, []
+    if sc_noise_norm == 'lpor':                          # analytic per-realisation variance factor c_t per bin
+        p['sc_norm_c'] = [float(1.0/maps[t]['sc_cv']) if sample.is_bfd else float(maps[t]['sc_noise_norm']['c'])
+                          for t in range(sample.ntomo)]
     for t in range(sample.ntomo):
         m = maps[t]
         observed = (m[mask_key] > 0) if mask_key else (m['var_'] > 0)
@@ -474,6 +552,26 @@ def nla_params(out, sim_id, b, r):
     if not existed:
         np.save(out/f'IA_params_nla_b{b}_r{r}.npy', ia)
     return ia
+
+
+def check_prescription(out, signature):
+    """One SC prescription per output directory: out/sc_prescription.json records it; a directory with mocks or
+    nuisance draws but no such file was written before it existed, i.e. by the historical prescription."""
+    f = out/'sc_prescription.json'
+    if f.exists():
+        old = json.loads(f.read_text())
+        if old != json.loads(json.dumps(signature)):
+            raise SystemExit(f'{out} holds mocks of another SC prescription ({old.get("prescription")}, '
+                             f'sc_noise_norm {old.get("sc_noise_norm")}, decade_fd_mask {old.get("decade_fd_mask")}): '
+                             'use a separate --out')
+        return
+    historical = dict(prescription='historical', sc_noise_norm=None, decade_fd_mask=False)
+    if any(out.glob('mock_*.npy')) or any(out.glob('nuisance_b*_r*.npy')):
+        if {k: signature[k] for k in historical} != historical:
+            raise SystemExit(f'{out} holds historical mocks / nuisance draws (no sc_prescription.json): '
+                             f'use a separate --out for the {signature["prescription"]} prescription')
+        return                                           # historical directory: left as it is
+    f.write_text(json.dumps(signature, indent=1) + '\n')
 
 
 _GIT = []
@@ -700,6 +798,8 @@ def process_sim(sim, args, samples, out=None, sim_id=None):
         log(f'{args.stage} already done')
         return
     log('simulation', sim, 'id', sim_id, 'output', out, 'stages', stages)
+    if 'mocks' in stages:                  # one SC prescription per output directory (before any work)
+        check_prescription(out, args.sc_signature)
 
     sims_parameters, cosmo_bundle = read_sims_params(str(sim) + '/')
     lcdm = abs(sims_parameters['w0'] + 1) < 1e-4 and abs(sims_parameters['wa']) < 1e-4
@@ -741,6 +841,7 @@ def process_sim(sim, args, samples, out=None, sim_id=None):
     if missing:
         raise FileNotFoundError(f'{dens_paths[missing[0]]} missing: run --stage baryons first')
     t_mocks = time.time()
+    scn = args.sc_signature['sc_noise_norm']             # SC noise normalisation of the prescription (None: historical)
     provenance = dict(sim_id=sim_id, git=git_hash(), float32=sorted(FLOAT32), save_extra=sorted(SAVE_EXTRA))
 
     halo_ia, halo_params, rejections = {}, {}, {}
@@ -803,7 +904,7 @@ def process_sim(sim, args, samples, out=None, sim_id=None):
                     ia_nla = nla_params(out, sim_id, b, r)
                     nla_job = ForkedMap(lambda k: make_mock(samples[nla_order[k]], 'nla', ia_nla, None, p_b,
                                                             nuisance[nla_order[k]], *geometry[nla_order[k]][2:],
-                                                            cosmo_bundle, fields, r)[0],
+                                                            cosmo_bundle, fields, r, sc_noise_norm=scn)[0],
                                         len(nla_order), args.mock_procs)
 
             for model in args.models:
@@ -820,7 +921,7 @@ def process_sim(sim, args, samples, out=None, sim_id=None):
                         mock = done_nla.get(s)
                         if mock is None:
                             mock, _ = make_mock(samples[s], model, ia, None, p_b, nuisance[s], zeff, ngal,
-                                                cosmo_bundle, fields, r)
+                                                cosmo_bundle, fields, r, sc_noise_norm=scn)
                         mock['IA_params'] = ia
                         mock['delta_b_halo_lightcone'] = delta_b_used[b]
                         mock['provenance'] = provenance
@@ -862,14 +963,15 @@ def process_sim(sim, args, samples, out=None, sim_id=None):
                             done_halo = dict(zip(order, ForkedMap(
                                 lambda k: make_mock(samples[order[k]], model, ia, halo[order[k]], p_b,
                                                     nuisance[order[k]], *geometry[order[k]][2:], cosmo_bundle,
-                                                    fields, r), len(order), args.mock_procs).get()))
+                                                    fields, r, sc_noise_norm=scn), len(order),
+                                 args.mock_procs).get()))
                         for s in targets:
                             _, _, zeff, ngal = geometry[s]
                             if s in done_halo:
                                 mocks[s], frac = done_halo.pop(s)
                             else:
                                 mocks[s], frac = make_mock(samples[s], model, ia, halo[s], p_b, nuisance[s], zeff,
-                                                           ngal, cosmo_bundle, fields, r)
+                                                           ngal, cosmo_bundle, fields, r, sc_noise_norm=scn)
                             mocks[s]['ia_noise_fraction'] = frac
                             worst[s] = max(frac)
                             halo[s] = None
@@ -934,6 +1036,12 @@ def process_sim(sim, args, samples, out=None, sim_id=None):
                 rejections=rejections, float32=sorted(FLOAT32), save_extra=sorted(SAVE_EXTRA), timings=timings,
                 maxrss_gb=maxrss_gb(), git=git_hash(),
                 finished=time.strftime('%Y-%m-%d %H:%M:%S'))
+    fd_masks = {s: str(samples[s].fd_mask) for s in args.samples if samples[s].fd_mask is not None}
+    if fd_masks:
+        done['decade_fd_mask'] = fd_masks
+    sig = args.sc_signature
+    if sig['prescription'] != 'historical' or args.sc_noise_norm or args.sc_priors:
+        done['sc_prescription'] = {k: v for k, v in sig.items() if k != 'sc_config'}
     (out/'mocks_done.json').write_text(json.dumps(done, indent=1) + '\n')
     log('done', json.dumps(timings))
 
@@ -996,7 +1104,25 @@ def main():
                          'lensing fields, numerators = halo-IA numerators; computation in double either way)')
     ap.add_argument('--save-extra', nargs='*', default=[], choices=['noiseless', 'noise'],
                     help='also save g1_map/g2_map (noiseless) and/or e1n/e2n (noise only); default: e1, e2 only')
+    ap.add_argument('--sc-prescription', choices=sorted(SC_CONFIGS), default='production',
+                    help='production (default): config/sc_priors.json (lpor_v2, DECADE C0.3 footprint); historical: '
+                         'config/sc_priors_historical.json (des_decade_v0.3, uncut footprint), for comparisons and '
+                         'the campaign started before 2026-12-18 (Hypatia campaign.conf SC_PRESCRIPTION)')
+    ap.add_argument('--decade-fd-mask', action=argparse.BooleanOptionalAction, default=None,
+                    help='DECADE NGC/SGC footprint cut C0.3 (config/decade_fd_mask.json, footprint_cut.py): default on '
+                         'for the production prescription, off for the historical one; the data maps must use the '
+                         'same footprint (measure/make_data_maps.py)')
+    ap.add_argument('--sc-noise-norm', choices=['calibrated', 'analytic', 'analytic_m4', 'lpor'],
+                    help='research override of the SC noise normalisation of the prescription (calibrated is invalid '
+                         'for BFD count).  Use a separate --out.')
+    ap.add_argument('--sc-priors', type=Path, help='research override of the SC prior / product config')
     args = ap.parse_args()
+    global SC_CFG
+    SC_CFG = json.loads((args.sc_priors or CONFIG/SC_CONFIGS[args.sc_prescription]).read_text())
+    sc_noise_norm = args.sc_noise_norm or SC_CFG.get('sc_noise_norm')
+    use_fd_mask = args.decade_fd_mask if args.decade_fd_mask is not None else args.sc_prescription == 'production'
+    args.sc_signature = dict(prescription=SC_CFG.get('prescription', 'custom'), sc_noise_norm=sc_noise_norm,
+                             decade_fd_mask=bool(use_fd_mask), sc_config=SC_CFG)
 
     global NPROC, FLOAT32, SAVE_EXTRA
     FLOAT32, SAVE_EXTRA = set(args.float32), set(args.save_extra)
@@ -1008,6 +1134,8 @@ def main():
         ap.error('no simulation given')
     if len(sims) > 1 and (args.out or args.sim_id or args.fof_tar or args.lightcone_tar or args.halo_catalog):
         ap.error('--out, --sim-id, --fof-tar, --lightcone-tar, --halo-catalog need a single SIM (use --tar-root)')
+    log('SC prescription', args.sc_signature['prescription'], 'sc_noise_norm', sc_noise_norm,
+        'DECADE footprint cut', bool(use_fd_mask))
     requested_workers = max(1, args.workers)
     args.workers = max(1, min(args.workers, len(sims)))
     NPROC = args.nproc or max(1, NPROC//args.workers)
@@ -1022,7 +1150,10 @@ def main():
     samples = {}
     if args.stage in ('all', 'mocks'):
         t0 = time.time()
-        samples = {name: Sample(name) for name in args.samples}
+        fd_masks = footprint_cut.mask_paths() if use_fd_mask else {}
+        samples = {name: Sample(name, fd_mask=fd_masks.get(name)) for name in args.samples}
+        for s in samples.values():     # SC products loaded once, shared copy-on-write by the forked workers
+            s.setup_sc(sc_noise_norm)
         log(f'samples loaded in {time.time() - t0:.0f} s')
         gc.collect()
         # the catalogues live until exit: exclude them from later collections (whose full passes

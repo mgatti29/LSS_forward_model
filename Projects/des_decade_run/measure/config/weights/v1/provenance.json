@@ -1,0 +1,46 @@
+{
+ "date": "2026-12-05 08:09:41",
+ "doc": "Per-pixel weights of the per-bin mean-shear subtraction (maps.mean_subtraction): w_<b> = sum of the catalogue weights w in each NSIDE-1024 RING pixel of bin b (data frame), on the pixels idx = cumsum(didx_<b>) (didx: first index then differences). Weighted pixel means with these weights equal the catalogue-level weighted mean shear. float32 (relative rounding <= 6e-8). Built by make_data_maps.py from the staged catalogues; BFD uses n_source (N per pixel) from its maps instead.",
+ "files": {
+  "pixel_weights_DESY6.npz": {
+   "sha256": "92f51a3b6ac44b16e3fd30722cb577d7c7fceb7d94a721caa457ced13b056cbc",
+   "sample": "DESY6",
+   "catalogue_source": "/global/cfs/cdirs/m5099/DESY3/DESY6.npy",
+   "catalogue_sha256": "0ee6b815e11b3697a21a6411275eacc73959b75c89eb590d55417511e3bb25f3",
+   "code": "make_data_maps.py as in GitHub 77fe07b (run from the NERSC home clone, HEAD 6fee400); converted to the compact format (didx, float32)",
+   "npix": {
+    "0": 1466772,
+    "1": 1466803,
+    "2": 1466516,
+    "3": 1466143
+   }
+  },
+  "pixel_weights_SGC.npz": {
+   "sha256": "f319184e0d4fb47cd3d3a76588293cade14129317e0e8cbdae44b9e44ea1eea7",
+   "sample": "SGC",
+   "catalogue_source": "/global/cfs/cdirs/m5099/DESY3/DECADE_SGC.npy",
+   "catalogue_sha256": "b1ed6df15365aebc115db3ba517ea502373ef21c390d8b1fb5cca970a36fadfb",
+   "code": "make_data_maps.py as in GitHub 77fe07b (run from the NERSC home clone, HEAD 6fee400); converted to the compact format (didx, float32)",
+   "npix": {
+    "0": 1251107,
+    "1": 1250120,
+    "2": 1249617,
+    "3": 1246276
+   }
+  },
+  "pixel_weights_NGC.npz": {
+   "sha256": "4a404e723e84ea838f4e86da206abb68baccecba51bb49cdbb2ac3c0d09c036b",
+   "sample": "NGC",
+   "catalogue_source": "/global/cfs/cdirs/m5099/DESY3/DECADE_NGC.npy",
+   "catalogue_sha256": "a07f00be4d50054ca375c84467c6e19447557290f9a38162c75b1de641bb8277",
+   "code": "make_data_maps.py as in GitHub 77fe07b (run from the NERSC home clone, HEAD 6fee400); converted to the compact format (didx, float32)",
+   "npix": {
+    "0": 1941555,
+    "1": 1940039,
+    "2": 1939838,
+    "3": 1935564
+   }
+  }
+ },
+ "used_by": "config/measure.json maps.mean_subtraction"
+}

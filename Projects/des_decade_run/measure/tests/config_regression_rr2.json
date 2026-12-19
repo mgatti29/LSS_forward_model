@@ -1,0 +1,13 @@
+{
+ "_doc": "Driver regression on the RR2-era NERSC mocks: the production configuration (float64 maps) on maps_Gower_baryonified_{r}_0_0_DESY6.h5 ({model} and {b} unused); compare with statistics_*baryonified_{r}_0_0_DESY6.npy.",
+ "maps": {"nside": 1024, "lmax": 2000, "lmin": 50, "kernel": "tophat", "scales": [3, 6, 12, 24, 48, 96, 192], "dtype": "float64"},
+ "observables": {"DESY6": {"kind": "shear", "file": "maps_Gower_baryonified_{r}_0_0_DESY6.h5", "frame": "simulation"}},
+ "sets": {"DESY6": {"fields": ["DESY6:0", "DESY6:1", "DESY6:2", "DESY6:3"]}},
+ "statistics": {
+  "moments": {"orders": [2, 3]},
+  "peaks": {"edges": "/global/cfs/cdirs/m5099/DESY3/bin_edges.npy", "combos": "production"},
+  "minkowski": {"nu": [-3.5, 3.5, 14], "combos": "production"},
+  "pdf": {"standardize": true, "edges": [-4.0, 4.0, 20], "combos": "production"},
+  "cumulants": {"orders": [2, 3, 4], "combos": "production"}
+ }
+}

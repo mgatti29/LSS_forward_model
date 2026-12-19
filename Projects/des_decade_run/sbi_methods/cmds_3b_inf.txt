@@ -1,0 +1,60 @@
+$PY -u infer_nuis.py --comp DESY6__mom2__nla__mse_joint__nuis__pca96 --ia nla --K 2 --threads 4 --name DESY6__mom2__nla
+$PY -u infer_nuis.py --comp BFD__mom2__nla__mse_joint__nuis__pca96 --ia nla --K 2 --threads 4 --name BFD__mom2__nla
+$PY -u infer_nuis.py --comp SGC__mom2__nla__mse_joint__nuis__pca96 --ia nla --K 2 --threads 4 --name SGC__mom2__nla
+$PY -u infer_nuis.py --comp NGC__mom2__nla__mse_joint__nuis__pca96 --ia nla --K 2 --threads 4 --name NGC__mom2__nla
+$PY -u infer_nuis.py --comp DESY6__mom2__nla__mse_joint__nuis__pca96 BFD__mom2__nla__mse_joint__nuis__pca96 SGC__mom2__nla__mse_joint__nuis__pca96 NGC__mom2__nla__mse_joint__nuis__pca96 --ia nla --K 2 --threads 4 --name J4sep__mom2__nla
+$PY -u infer_nuis.py --comp DESY6__mom2__halo__mse_joint__nuis__pca96 --ia halo --K 2 --threads 4 --name DESY6__mom2__halo
+$PY -u infer_nuis.py --comp BFD__mom2__halo__mse_joint__nuis__pca96 --ia halo --K 2 --threads 4 --name BFD__mom2__halo
+$PY -u infer_nuis.py --comp SGC__mom2__halo__mse_joint__nuis__pca96 --ia halo --K 2 --threads 4 --name SGC__mom2__halo
+$PY -u infer_nuis.py --comp NGC__mom2__halo__mse_joint__nuis__pca96 --ia halo --K 2 --threads 4 --name NGC__mom2__halo
+$PY -u infer_nuis.py --comp DESY6__mom2__halo__mse_joint__nuis__pca96 BFD__mom2__halo__mse_joint__nuis__pca96 SGC__mom2__halo__mse_joint__nuis__pca96 NGC__mom2__halo__mse_joint__nuis__pca96 --ia halo --K 2 --threads 4 --name J4sep__mom2__halo
+$PY -u infer_nuis.py --comp DESY6__mom2__mixed__mse_joint__nuis__pca96 --ia mixed --K 2 --threads 4 --name DESY6__mom2__mixed
+$PY -u infer_nuis.py --comp BFD__mom2__mixed__mse_joint__nuis__pca96 --ia mixed --K 2 --threads 4 --name BFD__mom2__mixed
+$PY -u infer_nuis.py --comp SGC__mom2__mixed__mse_joint__nuis__pca96 --ia mixed --K 2 --threads 4 --name SGC__mom2__mixed
+$PY -u infer_nuis.py --comp NGC__mom2__mixed__mse_joint__nuis__pca96 --ia mixed --K 2 --threads 4 --name NGC__mom2__mixed
+$PY -u infer_nuis.py --comp DESY6__mom2__mixed__mse_joint__nuis__pca96 BFD__mom2__mixed__mse_joint__nuis__pca96 SGC__mom2__mixed__mse_joint__nuis__pca96 NGC__mom2__mixed__mse_joint__nuis__pca96 --ia mixed --K 2 --threads 4 --name J4sep__mom2__mixed
+$PY -u infer_nuis.py --comp DESY6__mom2+mom3__nla__mse_joint__nuis__pca96 --ia nla --K 2 --threads 4 --name DESY6__mom2+mom3__nla
+$PY -u infer_nuis.py --comp BFD__mom2+mom3__nla__mse_joint__nuis__pca96 --ia nla --K 2 --threads 4 --name BFD__mom2+mom3__nla
+$PY -u infer_nuis.py --comp SGC__mom2+mom3__nla__mse_joint__nuis__pca96 --ia nla --K 2 --threads 4 --name SGC__mom2+mom3__nla
+$PY -u infer_nuis.py --comp NGC__mom2+mom3__nla__mse_joint__nuis__pca96 --ia nla --K 2 --threads 4 --name NGC__mom2+mom3__nla
+$PY -u infer_nuis.py --comp DESY6__mom2+mom3__nla__mse_joint__nuis__pca96 BFD__mom2+mom3__nla__mse_joint__nuis__pca96 SGC__mom2+mom3__nla__mse_joint__nuis__pca96 NGC__mom2+mom3__nla__mse_joint__nuis__pca96 --ia nla --K 2 --threads 4 --name J4sep__mom2+mom3__nla
+$PY -u infer_nuis.py --comp DESY6__mom2+mom3__halo__mse_joint__nuis__pca96 --ia halo --K 2 --threads 4 --name DESY6__mom2+mom3__halo
+$PY -u infer_nuis.py --comp BFD__mom2+mom3__halo__mse_joint__nuis__pca96 --ia halo --K 2 --threads 4 --name BFD__mom2+mom3__halo
+$PY -u infer_nuis.py --comp SGC__mom2+mom3__halo__mse_joint__nuis__pca96 --ia halo --K 2 --threads 4 --name SGC__mom2+mom3__halo
+$PY -u infer_nuis.py --comp NGC__mom2+mom3__halo__mse_joint__nuis__pca96 --ia halo --K 2 --threads 4 --name NGC__mom2+mom3__halo
+$PY -u infer_nuis.py --comp DESY6__mom2+mom3__halo__mse_joint__nuis__pca96 BFD__mom2+mom3__halo__mse_joint__nuis__pca96 SGC__mom2+mom3__halo__mse_joint__nuis__pca96 NGC__mom2+mom3__halo__mse_joint__nuis__pca96 --ia halo --K 2 --threads 4 --name J4sep__mom2+mom3__halo
+$PY -u infer_nuis.py --comp DESY6__mom2+mom3__mixed__mse_joint__nuis__pca96 --ia mixed --K 2 --threads 4 --name DESY6__mom2+mom3__mixed
+$PY -u infer_nuis.py --comp BFD__mom2+mom3__mixed__mse_joint__nuis__pca96 --ia mixed --K 2 --threads 4 --name BFD__mom2+mom3__mixed
+$PY -u infer_nuis.py --comp SGC__mom2+mom3__mixed__mse_joint__nuis__pca96 --ia mixed --K 2 --threads 4 --name SGC__mom2+mom3__mixed
+$PY -u infer_nuis.py --comp NGC__mom2+mom3__mixed__mse_joint__nuis__pca96 --ia mixed --K 2 --threads 4 --name NGC__mom2+mom3__mixed
+$PY -u infer_nuis.py --comp DESY6__mom2+mom3__mixed__mse_joint__nuis__pca96 BFD__mom2+mom3__mixed__mse_joint__nuis__pca96 SGC__mom2+mom3__mixed__mse_joint__nuis__pca96 NGC__mom2+mom3__mixed__mse_joint__nuis__pca96 --ia mixed --K 2 --threads 4 --name J4sep__mom2+mom3__mixed
+$PY -u infer_nuis.py --comp DESY6__mom3+peaks+pdf+minkowski__nla__mse_joint__nuis__pca96 --ia nla --K 2 --threads 4 --name DESY6__mom3+peaks+pdf+minkowski__nla
+$PY -u infer_nuis.py --comp BFD__mom3+peaks+pdf+minkowski__nla__mse_joint__nuis__pca96 --ia nla --K 2 --threads 4 --name BFD__mom3+peaks+pdf+minkowski__nla
+$PY -u infer_nuis.py --comp SGC__mom3+peaks+pdf+minkowski__nla__mse_joint__nuis__pca96 --ia nla --K 2 --threads 4 --name SGC__mom3+peaks+pdf+minkowski__nla
+$PY -u infer_nuis.py --comp NGC__mom3+peaks+pdf+minkowski__nla__mse_joint__nuis__pca96 --ia nla --K 2 --threads 4 --name NGC__mom3+peaks+pdf+minkowski__nla
+$PY -u infer_nuis.py --comp DESY6__mom3+peaks+pdf+minkowski__nla__mse_joint__nuis__pca96 BFD__mom3+peaks+pdf+minkowski__nla__mse_joint__nuis__pca96 SGC__mom3+peaks+pdf+minkowski__nla__mse_joint__nuis__pca96 NGC__mom3+peaks+pdf+minkowski__nla__mse_joint__nuis__pca96 --ia nla --K 2 --threads 4 --name J4sep__mom3+peaks+pdf+minkowski__nla
+$PY -u infer_nuis.py --comp DESY6__mom3+peaks+pdf+minkowski__halo__mse_joint__nuis__pca96 --ia halo --K 2 --threads 4 --name DESY6__mom3+peaks+pdf+minkowski__halo
+$PY -u infer_nuis.py --comp BFD__mom3+peaks+pdf+minkowski__halo__mse_joint__nuis__pca96 --ia halo --K 2 --threads 4 --name BFD__mom3+peaks+pdf+minkowski__halo
+$PY -u infer_nuis.py --comp SGC__mom3+peaks+pdf+minkowski__halo__mse_joint__nuis__pca96 --ia halo --K 2 --threads 4 --name SGC__mom3+peaks+pdf+minkowski__halo
+$PY -u infer_nuis.py --comp NGC__mom3+peaks+pdf+minkowski__halo__mse_joint__nuis__pca96 --ia halo --K 2 --threads 4 --name NGC__mom3+peaks+pdf+minkowski__halo
+$PY -u infer_nuis.py --comp DESY6__mom3+peaks+pdf+minkowski__halo__mse_joint__nuis__pca96 BFD__mom3+peaks+pdf+minkowski__halo__mse_joint__nuis__pca96 SGC__mom3+peaks+pdf+minkowski__halo__mse_joint__nuis__pca96 NGC__mom3+peaks+pdf+minkowski__halo__mse_joint__nuis__pca96 --ia halo --K 2 --threads 4 --name J4sep__mom3+peaks+pdf+minkowski__halo
+$PY -u infer_nuis.py --comp DESY6__mom3+peaks+pdf+minkowski__mixed__mse_joint__nuis__pca96 --ia mixed --K 2 --threads 4 --name DESY6__mom3+peaks+pdf+minkowski__mixed
+$PY -u infer_nuis.py --comp BFD__mom3+peaks+pdf+minkowski__mixed__mse_joint__nuis__pca96 --ia mixed --K 2 --threads 4 --name BFD__mom3+peaks+pdf+minkowski__mixed
+$PY -u infer_nuis.py --comp SGC__mom3+peaks+pdf+minkowski__mixed__mse_joint__nuis__pca96 --ia mixed --K 2 --threads 4 --name SGC__mom3+peaks+pdf+minkowski__mixed
+$PY -u infer_nuis.py --comp NGC__mom3+peaks+pdf+minkowski__mixed__mse_joint__nuis__pca96 --ia mixed --K 2 --threads 4 --name NGC__mom3+peaks+pdf+minkowski__mixed
+$PY -u infer_nuis.py --comp DESY6__mom3+peaks+pdf+minkowski__mixed__mse_joint__nuis__pca96 BFD__mom3+peaks+pdf+minkowski__mixed__mse_joint__nuis__pca96 SGC__mom3+peaks+pdf+minkowski__mixed__mse_joint__nuis__pca96 NGC__mom3+peaks+pdf+minkowski__mixed__mse_joint__nuis__pca96 --ia mixed --K 2 --threads 4 --name J4sep__mom3+peaks+pdf+minkowski__mixed
+$PY -u infer_nuis.py --comp DESY6__mom2+mom3+peaks+pdf+minkowski__nla__mse_joint__nuis__pca96 --ia nla --K 2 --threads 4 --name DESY6__mom2+mom3+peaks+pdf+minkowski__nla
+$PY -u infer_nuis.py --comp BFD__mom2+mom3+peaks+pdf+minkowski__nla__mse_joint__nuis__pca96 --ia nla --K 2 --threads 4 --name BFD__mom2+mom3+peaks+pdf+minkowski__nla
+$PY -u infer_nuis.py --comp SGC__mom2+mom3+peaks+pdf+minkowski__nla__mse_joint__nuis__pca96 --ia nla --K 2 --threads 4 --name SGC__mom2+mom3+peaks+pdf+minkowski__nla
+$PY -u infer_nuis.py --comp NGC__mom2+mom3+peaks+pdf+minkowski__nla__mse_joint__nuis__pca96 --ia nla --K 2 --threads 4 --name NGC__mom2+mom3+peaks+pdf+minkowski__nla
+$PY -u infer_nuis.py --comp DESY6__mom2+mom3+peaks+pdf+minkowski__nla__mse_joint__nuis__pca96 BFD__mom2+mom3+peaks+pdf+minkowski__nla__mse_joint__nuis__pca96 SGC__mom2+mom3+peaks+pdf+minkowski__nla__mse_joint__nuis__pca96 NGC__mom2+mom3+peaks+pdf+minkowski__nla__mse_joint__nuis__pca96 --ia nla --K 2 --threads 4 --name J4sep__mom2+mom3+peaks+pdf+minkowski__nla
+$PY -u infer_nuis.py --comp DESY6__mom2+mom3+peaks+pdf+minkowski__halo__mse_joint__nuis__pca96 --ia halo --K 2 --threads 4 --name DESY6__mom2+mom3+peaks+pdf+minkowski__halo
+$PY -u infer_nuis.py --comp BFD__mom2+mom3+peaks+pdf+minkowski__halo__mse_joint__nuis__pca96 --ia halo --K 2 --threads 4 --name BFD__mom2+mom3+peaks+pdf+minkowski__halo
+$PY -u infer_nuis.py --comp SGC__mom2+mom3+peaks+pdf+minkowski__halo__mse_joint__nuis__pca96 --ia halo --K 2 --threads 4 --name SGC__mom2+mom3+peaks+pdf+minkowski__halo
+$PY -u infer_nuis.py --comp NGC__mom2+mom3+peaks+pdf+minkowski__halo__mse_joint__nuis__pca96 --ia halo --K 2 --threads 4 --name NGC__mom2+mom3+peaks+pdf+minkowski__halo
+$PY -u infer_nuis.py --comp DESY6__mom2+mom3+peaks+pdf+minkowski__halo__mse_joint__nuis__pca96 BFD__mom2+mom3+peaks+pdf+minkowski__halo__mse_joint__nuis__pca96 SGC__mom2+mom3+peaks+pdf+minkowski__halo__mse_joint__nuis__pca96 NGC__mom2+mom3+peaks+pdf+minkowski__halo__mse_joint__nuis__pca96 --ia halo --K 2 --threads 4 --name J4sep__mom2+mom3+peaks+pdf+minkowski__halo
+$PY -u infer_nuis.py --comp DESY6__mom2+mom3+peaks+pdf+minkowski__mixed__mse_joint__nuis__pca96 --ia mixed --K 2 --threads 4 --name DESY6__mom2+mom3+peaks+pdf+minkowski__mixed
+$PY -u infer_nuis.py --comp BFD__mom2+mom3+peaks+pdf+minkowski__mixed__mse_joint__nuis__pca96 --ia mixed --K 2 --threads 4 --name BFD__mom2+mom3+peaks+pdf+minkowski__mixed
+$PY -u infer_nuis.py --comp SGC__mom2+mom3+peaks+pdf+minkowski__mixed__mse_joint__nuis__pca96 --ia mixed --K 2 --threads 4 --name SGC__mom2+mom3+peaks+pdf+minkowski__mixed
+$PY -u infer_nuis.py --comp NGC__mom2+mom3+peaks+pdf+minkowski__mixed__mse_joint__nuis__pca96 --ia mixed --K 2 --threads 4 --name NGC__mom2+mom3+peaks+pdf+minkowski__mixed
+$PY -u infer_nuis.py --comp DESY6__mom2+mom3+peaks+pdf+minkowski__mixed__mse_joint__nuis__pca96 BFD__mom2+mom3+peaks+pdf+minkowski__mixed__mse_joint__nuis__pca96 SGC__mom2+mom3+peaks+pdf+minkowski__mixed__mse_joint__nuis__pca96 NGC__mom2+mom3+peaks+pdf+minkowski__mixed__mse_joint__nuis__pca96 --ia mixed --K 2 --threads 4 --name J4sep__mom2+mom3+peaks+pdf+minkowski__mixed

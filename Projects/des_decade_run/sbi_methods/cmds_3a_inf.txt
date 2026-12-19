@@ -1,0 +1,51 @@
+$PY -u infer.py --comp DESY6__peaks__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4
+$PY -u infer.py --comp BFD__peaks__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4
+$PY -u infer.py --comp SGC__peaks__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4
+$PY -u infer.py --comp NGC__peaks__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4
+$PY -u infer.py --comp DESY6+BFD+SGC+NGC__peaks__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4
+$PY -u infer.py --comp DESY6__peaks__mixed__vmim__cos_k4__pca96 BFD__peaks__mixed__vmim__cos_k4__pca96 SGC__peaks__mixed__vmim__cos_k4__pca96 NGC__peaks__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4 --name J4sep__peaks__vmim_cos_k4_pca96__npe_mixed_K3
+$PY -u infer.py --comp DESY6__pdf__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4
+$PY -u infer.py --comp BFD__pdf__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4
+$PY -u infer.py --comp SGC__pdf__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4
+$PY -u infer.py --comp NGC__pdf__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4
+$PY -u infer.py --comp DESY6+BFD+SGC+NGC__pdf__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4
+$PY -u infer.py --comp DESY6__pdf__mixed__vmim__cos_k4__pca96 BFD__pdf__mixed__vmim__cos_k4__pca96 SGC__pdf__mixed__vmim__cos_k4__pca96 NGC__pdf__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4 --name J4sep__pdf__vmim_cos_k4_pca96__npe_mixed_K3
+$PY -u infer.py --comp DESY6__minkowski__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4
+$PY -u infer.py --comp BFD__minkowski__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4
+$PY -u infer.py --comp SGC__minkowski__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4
+$PY -u infer.py --comp NGC__minkowski__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4
+$PY -u infer.py --comp DESY6+BFD+SGC+NGC__minkowski__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4
+$PY -u infer.py --comp DESY6__minkowski__mixed__vmim__cos_k4__pca96 BFD__minkowski__mixed__vmim__cos_k4__pca96 SGC__minkowski__mixed__vmim__cos_k4__pca96 NGC__minkowski__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4 --name J4sep__minkowski__vmim_cos_k4_pca96__npe_mixed_K3
+$PY -u infer.py --comp DESY6__mom2+peaks__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4
+$PY -u infer.py --comp BFD__mom2+peaks__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4
+$PY -u infer.py --comp SGC__mom2+peaks__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4
+$PY -u infer.py --comp NGC__mom2+peaks__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4
+$PY -u infer.py --comp DESY6+BFD+SGC+NGC__mom2+peaks__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4
+$PY -u infer.py --comp DESY6__mom2+peaks__mixed__vmim__cos_k4__pca96 BFD__mom2+peaks__mixed__vmim__cos_k4__pca96 SGC__mom2+peaks__mixed__vmim__cos_k4__pca96 NGC__mom2+peaks__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4 --name J4sep__mom2+peaks__vmim_cos_k4_pca96__npe_mixed_K3
+$PY -u infer.py --comp DESY6__mom2+pdf__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4
+$PY -u infer.py --comp BFD__mom2+pdf__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4
+$PY -u infer.py --comp SGC__mom2+pdf__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4
+$PY -u infer.py --comp NGC__mom2+pdf__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4
+$PY -u infer.py --comp DESY6+BFD+SGC+NGC__mom2+pdf__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4
+$PY -u infer.py --comp DESY6__mom2+pdf__mixed__vmim__cos_k4__pca96 BFD__mom2+pdf__mixed__vmim__cos_k4__pca96 SGC__mom2+pdf__mixed__vmim__cos_k4__pca96 NGC__mom2+pdf__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4 --name J4sep__mom2+pdf__vmim_cos_k4_pca96__npe_mixed_K3
+$PY -u infer.py --comp DESY6__mom2+minkowski__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4
+$PY -u infer.py --comp BFD__mom2+minkowski__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4
+$PY -u infer.py --comp SGC__mom2+minkowski__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4
+$PY -u infer.py --comp NGC__mom2+minkowski__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4
+$PY -u infer.py --comp DESY6+BFD+SGC+NGC__mom2+minkowski__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4
+$PY -u infer.py --comp DESY6__mom2+minkowski__mixed__vmim__cos_k4__pca96 BFD__mom2+minkowski__mixed__vmim__cos_k4__pca96 SGC__mom2+minkowski__mixed__vmim__cos_k4__pca96 NGC__mom2+minkowski__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4 --name J4sep__mom2+minkowski__vmim_cos_k4_pca96__npe_mixed_K3
+$PY -u infer.py --comp DESY6__mom3+peaks+pdf+minkowski__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4
+$PY -u infer.py --comp BFD__mom3+peaks+pdf+minkowski__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4
+$PY -u infer.py --comp SGC__mom3+peaks+pdf+minkowski__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4
+$PY -u infer.py --comp NGC__mom3+peaks+pdf+minkowski__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4
+$PY -u infer.py --comp DESY6+BFD+SGC+NGC__mom3+peaks+pdf+minkowski__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4
+$PY -u infer.py --comp DESY6__mom3+peaks+pdf+minkowski__mixed__vmim__cos_k4__pca96 BFD__mom3+peaks+pdf+minkowski__mixed__vmim__cos_k4__pca96 SGC__mom3+peaks+pdf+minkowski__mixed__vmim__cos_k4__pca96 NGC__mom3+peaks+pdf+minkowski__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4 --name J4sep__mom3+peaks+pdf+minkowski__vmim_cos_k4_pca96__npe_mixed_K3
+$PY -u infer.py --comp DESY6__mom2+mom3+peaks+pdf+minkowski__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4
+$PY -u infer.py --comp BFD__mom2+mom3+peaks+pdf+minkowski__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4
+$PY -u infer.py --comp SGC__mom2+mom3+peaks+pdf+minkowski__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4
+$PY -u infer.py --comp NGC__mom2+mom3+peaks+pdf+minkowski__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4
+$PY -u infer.py --comp DESY6+BFD+SGC+NGC__mom2+mom3+peaks+pdf+minkowski__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4
+$PY -u infer.py --comp DESY6__mom2+mom3+peaks+pdf+minkowski__mixed__vmim__cos_k4__pca96 BFD__mom2+mom3+peaks+pdf+minkowski__mixed__vmim__cos_k4__pca96 SGC__mom2+mom3+peaks+pdf+minkowski__mixed__vmim__cos_k4__pca96 NGC__mom2+mom3+peaks+pdf+minkowski__mixed__vmim__cos_k4__pca96 --ia mixed --K 3 --threads 4 --name J4sep__mom2+mom3+peaks+pdf+minkowski__vmim_cos_k4_pca96__npe_mixed_K3
+$PY -u infer.py --comp DESY6__mom2__mixed__vmim__cos_k4 BFD__mom2__mixed__vmim__cos_k4 SGC__mom2__mixed__vmim__cos_k4 NGC__mom2__mixed__vmim__cos_k4 --ia mixed --K 3 --threads 4 --name J4sep__mom2__vmim_cos_k4_pca96__npe_mixed_K3
+$PY -u infer.py --comp DESY6__mom3__mixed__vmim__cos_k4 BFD__mom3__mixed__vmim__cos_k4 SGC__mom3__mixed__vmim__cos_k4 NGC__mom3__mixed__vmim__cos_k4 --ia mixed --K 3 --threads 4 --name J4sep__mom3__vmim_cos_k4_pca96__npe_mixed_K3
+$PY -u infer.py --comp DESY6__mom2+mom3__mixed__vmim__cos_k4 BFD__mom2+mom3__mixed__vmim__cos_k4 SGC__mom2+mom3__mixed__vmim__cos_k4 NGC__mom2+mom3__mixed__vmim__cos_k4 --ia mixed --K 3 --threads 4 --name J4sep__mom2+mom3__vmim_cos_k4_pca96__npe_mixed_K3

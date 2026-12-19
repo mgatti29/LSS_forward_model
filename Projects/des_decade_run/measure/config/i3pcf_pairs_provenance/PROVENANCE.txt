@@ -1,0 +1,2 @@
+source /pscratch/sd/d/dgebauer/DESY6/i3pcf/pairs/B (owner dgebauer), copied 2026-12-08T02:17:08-08:00 by mgatti; PixPoint 8.1.0 plan B pair files (see *_log.json)
+BFD_r{30,50,70,110}.h5 built 2026-12-08 by mgatti with LSS_forward_model make_i3pcf_pairs.py --bfd-mask (PixPoint 8.1.0), see BFD_pairs_meta.json. SHA256SUMS (all 16 files, sha256sum -c format) = LSS_forward_model Projects/des_decade_run/measure/config/i3pcf_pairs.sha256; production geometry frozen 2026-12-08: copy, never regenerate (config/I3PCF_PAIRS.md).

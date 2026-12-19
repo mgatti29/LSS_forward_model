@@ -1,10 +1,65 @@
 {
-  "_doc": "Source-clustering v2 priors (noise_model='poisson'): bias per bin b_t [1 + s_t (z - zbar_t)], drawn independently per bin and per sample. Adopted 2026-11-06 (user). The ranges stay inside the SC_v2 calibration grids (b 0.8-1.7, s 0-0.9).",
-  "bias_sc":       {"prior": "uniform", "range": [0.8, 1.7]},
-  "bias_sc_slope": {"prior": "uniform", "range": [0.3, 0.8]},
-  "noise_model": "poisson",
-  "calibrations": {"DESY6": "data/SC_v2_DES_nside1024_sim1.json",
-                   "NGC": "data/SC_v2_NGC_nside1024_sim1.json",
-                   "SGC": "data/SC_v2_SGC_nside1024_sim1.json",
-                   "BFD": "data/SC_v2_BFD_nside1024_sim1.json"}
+ "_doc": "PRODUCTION source-clustering prescription lpor_v2 (frozen, user decision 2026-12-18; make_mocks.py default, --sc-prescription production). For all four samples (DES Y6 mdet, BFD, DECADE NGC, DECADE SGC): joint tomographic empirical Wiener reconstruction of the observed SC density with LPO-r (own-pixel weight removed, rescaled by 1/(1 - w_aa)); the observed SC is removed from the rotated-noise maps and simulated SC from each simulation's own density field is injected (sc_noise_norm 'lpor'); analytic per-realisation variance normalisation, one factor per tomographic bin (no kurtosis matching); halo IA variance correction with the local cap unchanged (ia_priors.json), NLA and halo IA. SC bias per bin b_t [1 + s_t (z - zbar_t)], drawn independently per bin and per sample from the per-bin box range_per_bin (the same box for every sample; historical prior U[0.8, 1.7] for all bins: sc_priors_historical.json). sc_removal: precomputed data-derived products (Projects/sc_noise_unified/production/make_sc_removal_v2.py, reconstruction b bound [0.8, 2.8], fitted b per bin DESY6 0.964/1.211/1.344/1.679, BFD 0.966/1.225/1.407/1.762, NGC 1.056/1.235/1.420/1.761, SGC 1.071/1.289/1.518/1.926), files in products_dir (env DES_DECADE_SC_PRODUCTS, default the NERSC v2/production directory), read once per run and checked against sha256. DECADE NGC/SGC products are built on the permanent C0.3 footprint (config/decade_fd_mask.json, DR3 fracdet < 0.3 pixels removed from data and mocks); make_mocks.py refuses them without the cut. No SC_corrections are used. Validation: Projects/sc_noise_unified (research), store fiber weak-lensing/source-clustering.",
+ "prescription": "lpor_v2",
+ "sc_noise_norm": "lpor",
+ "bias_sc": {
+  "prior": "uniform",
+  "range_per_bin": [
+   [
+    0.6,
+    1.8
+   ],
+   [
+    0.7,
+    2.0
+   ],
+   [
+    0.8,
+    2.6
+   ],
+   [
+    1.0,
+    2.8
+   ]
+  ]
+ },
+ "bias_sc_slope": {
+  "prior": "uniform",
+  "range": [
+   0.3,
+   0.8
+  ]
+ },
+ "noise_model": "poisson",
+ "calibrations": {
+  "DESY6": "data/SC_v2_DES_nside1024_sim1.json",
+  "NGC": "data/SC_v2_NGC_nside1024_sim1.json",
+  "SGC": "data/SC_v2_SGC_nside1024_sim1.json",
+  "BFD": "data/SC_v2_BFD_nside1024_sim1.json"
+ },
+ "sc_removal": {
+  "DESY6": {
+   "file": "sc_removal_DESY6.npz",
+   "sha256": "353865efeadee89f44e6e6f8766570beba9e35f178403bacf264ceaca57e6126"
+  },
+  "BFD": {
+   "file": "sc_removal_BFD.npz",
+   "sha256": "880a2f3058af5d4512cdf22f66f36aa1a02d77cfc8e879a0067fc615b0e465fe"
+  },
+  "NGC": {
+   "file": "sc_removal_NGC_fd03.npz",
+   "sha256": "622d574ea15e7de5de307b897d1e0e836223719812a7f64555dccac0523266df",
+   "footprint_cut": true
+  },
+  "SGC": {
+   "file": "sc_removal_SGC_fd03.npz",
+   "sha256": "baa932d4b525ca36a0dcbf2a95615e0c408f398ed54b1918e435725b51036227",
+   "footprint_cut": true
+  }
+ },
+ "products_dir": {
+  "env": "DES_DECADE_SC_PRODUCTS",
+  "default": "/global/cfs/cdirs/m5099/des_decade_run_outputs/sc_noise_unified/v2/production",
+  "_doc": "directory of the sc_removal and decade_fd03_mask files (stage it with the large inputs on other clusters; contents checked by sha256)"
+ }
 }

@@ -1,0 +1,272 @@
+{
+ "archive": "/global/cfs/cdirs/m5099/des_decade_run_outputs/measurements/lcdm/cpu/extracted",
+ "manifest": {
+  "campaign": "des_decade_lcdm_cpu",
+  "source": "CESGA FT-III",
+  "production_stage": "production",
+  "total_sims": 801,
+  "total_files": 12816,
+  "total_bytes": 5627709388,
+  "excluded": [
+   "runsW/run055"
+  ],
+  "excluded_reason": "incomplete measurement, pending Hypatia re-transfer",
+  "statistics": [
+   "moments",
+   "peaks",
+   "minkowski",
+   "pdf",
+   "cumulants"
+  ],
+  "samples": [
+   "DESY6",
+   "BFD",
+   "SGC",
+   "NGC"
+  ],
+  "ia_models": [
+   "halo",
+   "nla"
+  ],
+  "baryon_draws": [
+   0,
+   1
+  ],
+  "rotations": [
+   0,
+   1,
+   2,
+   3
+  ],
+  "files_per_sim": 16,
+  "entries_per_file": 20
+ },
+ "config_identical_to_repo": true,
+ "n_entries_per_file": 20,
+ "problems": {},
+ "sims_manifest": 801,
+ "sims_present": 801,
+ "sims_duplicated_in_manifest": [],
+ "sims_missing": [],
+ "sims_unlisted": [],
+ "excluded_present": [],
+ "files": 12816,
+ "bytes": 5627709388,
+ "sims_incomplete": {},
+ "unexpected_files": [],
+ "label_mismatch": [],
+ "code_versions": {
+  "d5050302bfa86761604d5e5e1d4af6fe95a9439b": 240,
+  "8648b8d9236d253543374345eb6e5e4c91d3a8fe": 12576
+ },
+ "sims_with_several_cosmologies": [],
+ "cosmology_ranges": {
+  "Omega_m": [
+   0.12323002935648478,
+   0.49728664738854483
+  ],
+  "Omega_b": [
+   0.03150217598409095,
+   0.05861252655137953
+  ],
+  "h": [
+   0.6403125,
+   0.7996875
+  ],
+  "n_s": [
+   0.9201953125000001,
+   1.01990234375
+  ],
+  "sigma_8": [
+   0.5676637886433061,
+   1.2145066384972352
+  ],
+  "As": [
+   4.358409353291718e-10,
+   2.6884742945630093e-08
+  ],
+  "w0": [
+   -1.0,
+   -1.0
+  ],
+  "wa": [
+   0.0,
+   0.0
+  ],
+  "m_nu": [
+   0.06009937492205253,
+   0.1397685085892258
+  ]
+ },
+ "distinct_cosmologies": 801,
+ "duplicate_value_vectors": [],
+ "n_duplicate_value_vectors": 0,
+ "features": 41580,
+ "features_zero_mad": 0,
+ "zmax_percentiles": {
+  "50": 13.085121154785156,
+  "90": 74.68112182617188,
+  "99": 341.2923278808594,
+  "99.9": 1217542.875,
+  "100": 9357751296.0
+ },
+ "outlier_files": [
+  {
+   "file": "runsX/run575/halo_b1_r3",
+   "zmax": 9357751296.0,
+   "n_feat_z_gt_10": 2490
+  },
+  {
+   "file": "runsX/run575/nla_b1_r3",
+   "zmax": 9356950528.0,
+   "n_feat_z_gt_10": 2487
+  },
+  {
+   "file": "runsX/run407/halo_b0_r2",
+   "zmax": 346201184.0,
+   "n_feat_z_gt_10": 3755
+  },
+  {
+   "file": "runsX/run407/nla_b0_r2",
+   "zmax": 346168416.0,
+   "n_feat_z_gt_10": 3739
+  },
+  {
+   "file": "runsW/run002/halo_b0_r0",
+   "zmax": 5752658.5,
+   "n_feat_z_gt_10": 1617
+  },
+  {
+   "file": "runsW/run002/nla_b0_r0",
+   "zmax": 5733762.0,
+   "n_feat_z_gt_10": 1614
+  },
+  {
+   "file": "runsX/run389/nla_b0_r3",
+   "zmax": 2191794.0,
+   "n_feat_z_gt_10": 1485
+  },
+  {
+   "file": "runsX/run389/halo_b0_r3",
+   "zmax": 2191684.0,
+   "n_feat_z_gt_10": 1475
+  },
+  {
+   "file": "runsW/run091/halo_b0_r3",
+   "zmax": 2088085.125,
+   "n_feat_z_gt_10": 1400
+  },
+  {
+   "file": "runsW/run091/nla_b0_r3",
+   "zmax": 2087138.0,
+   "n_feat_z_gt_10": 1395
+  },
+  {
+   "file": "runsX/run470/halo_b1_r0",
+   "zmax": 1824010.5,
+   "n_feat_z_gt_10": 1176
+  },
+  {
+   "file": "runsX/run470/nla_b1_r0",
+   "zmax": 1822048.625,
+   "n_feat_z_gt_10": 1285
+  },
+  {
+   "file": "runsW/run300/nla_b1_r3",
+   "zmax": 1231746.75,
+   "n_feat_z_gt_10": 1565
+  },
+  {
+   "file": "runsW/run300/halo_b1_r3",
+   "zmax": 1214307.0,
+   "n_feat_z_gt_10": 1563
+  },
+  {
+   "file": "runsW/run844/halo_b0_r0",
+   "zmax": 540208.1875,
+   "n_feat_z_gt_10": 1007
+  },
+  {
+   "file": "runsW/run844/nla_b0_r0",
+   "zmax": 539332.625,
+   "n_feat_z_gt_10": 1007
+  },
+  {
+   "file": "runsW/run068/nla_b0_r1",
+   "zmax": 408852.875,
+   "n_feat_z_gt_10": 965
+  },
+  {
+   "file": "runsW/run068/halo_b0_r1",
+   "zmax": 408838.3125,
+   "n_feat_z_gt_10": 947
+  },
+  {
+   "file": "runsW/run066/halo_b0_r0",
+   "zmax": 381221.09375,
+   "n_feat_z_gt_10": 892
+  },
+  {
+   "file": "runsW/run066/nla_b0_r0",
+   "zmax": 381100.5625,
+   "n_feat_z_gt_10": 913
+  },
+  {
+   "file": "runsW/run116/nla_b1_r1",
+   "zmax": 202192.171875,
+   "n_feat_z_gt_10": 812
+  },
+  {
+   "file": "runsW/run116/halo_b1_r1",
+   "zmax": 200215.0,
+   "n_feat_z_gt_10": 803
+  },
+  {
+   "file": "runsW/run272/nla_b1_r2",
+   "zmax": 128263.359375,
+   "n_feat_z_gt_10": 604
+  },
+  {
+   "file": "runsW/run272/halo_b1_r2",
+   "zmax": 127930.9921875,
+   "n_feat_z_gt_10": 586
+  },
+  {
+   "file": "runsX/run407/nla_b0_r0",
+   "zmax": 84904.0625,
+   "n_feat_z_gt_10": 571
+  },
+  {
+   "file": "runsX/run407/halo_b0_r0",
+   "zmax": 84724.6015625,
+   "n_feat_z_gt_10": 626
+  },
+  {
+   "file": "runsW/run007/nla_b0_r0",
+   "zmax": 83459.8359375,
+   "n_feat_z_gt_10": 556
+  },
+  {
+   "file": "runsW/run007/halo_b0_r0",
+   "zmax": 83238.1640625,
+   "n_feat_z_gt_10": 514
+  },
+  {
+   "file": "runsX/run420/halo_b1_r3",
+   "zmax": 53269.62109375,
+   "n_feat_z_gt_10": 398
+  },
+  {
+   "file": "runsX/run420/nla_b1_r3",
+   "zmax": 52471.2265625,
+   "n_feat_z_gt_10": 366
+  }
+ ],
+ "n_files_zmax_gt": {
+  "10": 7744,
+  "20": 4588,
+  "50.0": 2013,
+  "100": 871
+ },
+ "verdict": "PASS"
+}

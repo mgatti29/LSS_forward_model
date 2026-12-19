@@ -1,0 +1,216 @@
+{
+ "_doc": "Measurement configuration of measure_mocks.py (production definition agreed 2026-12-05). maps: production conventions of the DES Y6/DECADE campaign (KS E mode, 50 <= l <= 2000, NSIDE 1024, harmonic top hat of radius 'scales' arcmin, the 7 historical scales; kernel 'gaussian' = FWHM, optional, a different scale definition). dtype: storage of the smoothed maps on scratch (reductions are float64). observables: file pattern in the simulation directory ({model}, {b}, {r}); frame 'simulation' = maps stored in the rotated simulation frame (moved to the data frame by the exact rotation permutation), 'catalogue' = already in the data frame (BFD count estimator maps). sets: ordered fields ('OBS:bin', merged footprints 'A+B:bin' with later surveys overwriting earlier ones, scalar maps 'KCMB'); the mask of a set is that of field mask_field (default 0 = bin 0, production); 'stats' restricts the statistics of a set; 'combos' overrides the field combinations per statistic; peak_edges / pdf_norm: frozen per-set configuration products (paths relative to the measure directory; built by build_reference.py from near-fiducial simulations and applied unchanged to all simulations and the data; their content hash enters the measurement hash). 'default': false = run only when named with --sets. Production: the four galaxy samples DESY6 (metadetection), BFD, SGC, NGC measured separately (user decision 2026-12-05; joint data vectors are built later, collect_stats.py); optional: DESY6+SGC (contiguous: DECADE SGC borders DES Y6, 110 deg2 overlap), DESY6+SGC+NGC (historical merge; NGC disjoint), CMB lensing (off until realistic ACT mocks), i3pcf (--stats i3pcf, GPU). statistics: moments (full-sky uncentred, production), peaks (maxima and minima, 14 bins between the frozen per-set edges, separately per kind, combination and scale), minkowski (fast eStats estimator, historical nu grid [min, max, n] in units of each map's rms), pdf (normalisation 'fiducial': x = (kappa - fiducial mean)/fiducial rms per set, combination and scale; 20 bins on [-4, 4], plus underflow, overflow, map mean and map rms; 'map' = each map's own, 'none' = raw), cumulants (unstandardised k2, k3, k4 of the mask pixels, 15 combinations). maps.mean_subtraction (production default since 2026-12-05, user decision): before KS, each shear sample's per-bin weighted mean shear is removed, identically for data and mocks (sim-frame mocks: weights moved to the simulation frame); weights: config/weights/v1/pixel_weights_<SAMPLE>.npz (sum of catalogue weights per pixel, data frame; = catalogue-level weighted mean) for DESY6, SGC, NGC and n_source (N, = the count estimator's catalogue mean) for BFD; the mass mapping stays unweighted; weights enter the hash by content; calibration products must be built with the same map definition (maps_hash in their provenance, checked). Remove the key (historical regression configs) to disable. maps.max_nonfinite_fraction (default 0.001): stored pixels with non-finite shear are set to zero and removed from that bin's mask (historical convention; i3PCF: weight 0 on the fixed pair geometry); a realisation with more than this fraction of non-finite stored pixels in any bin is rejected; a threshold, not part of the map definition (not hashed). statistics.i3pcf (experimental, GPU): bandlimit {lmin, lmax} (production since 2026-12-08, user decision): before the i3PCF each bin's stored shear (mean removed) is written to a full-sky map (non-finite pixels 0), analysed as a spin-2 field, E and B both kept for 50 <= l <= 2000 (the mass-map cuts), synthesised at NSIDE 1024 and read back on the stored pixels (footprint, pixel weights, apertures, separation bins and triplets unchanged; merged and NSIDE-512 maps built from the band-limited bins); identical for mocks and data; remove the key (or null) for the historical unfiltered estimator (regression tests). Part of the hash. gpu_scale_groups: aperture scales loaded together by measure_gpu.py (sized for A100-40GB from the measured per-scale GPU memory, 2026-12-08; layout only, not hashed).",
+ "maps": {
+  "nside": 1024,
+  "lmax": 2000,
+  "lmin": 50,
+  "kernel": "tophat",
+  "scales": [
+   3,
+   6,
+   12,
+   24,
+   48,
+   96,
+   192
+  ],
+  "dtype": "float32",
+  "max_nonfinite_fraction": 0.001,
+  "mean_subtraction": {
+   "per": "bin",
+   "weights": {
+    "DESY6": "config/weights/v1/pixel_weights_DESY6.npz",
+    "SGC": "config/weights/v1/pixel_weights_SGC.npz",
+    "NGC": "config/weights/v1/pixel_weights_NGC.npz",
+    "BFD": "n_source"
+   }
+  }
+ },
+ "observables": {
+  "DESY6": {
+   "kind": "shear",
+   "file": "mock_{model}_b{b}_r{r}_DESY6.npy",
+   "frame": "simulation",
+   "catalogue": "/global/cfs/cdirs/m5099/DESY3/DESY6.npy"
+  },
+  "NGC": {
+   "kind": "shear",
+   "file": "mock_{model}_b{b}_r{r}_NGC.npy",
+   "frame": "simulation",
+   "catalogue": "/global/cfs/cdirs/m5099/DESY3/DECADE_NGC.npy"
+  },
+  "SGC": {
+   "kind": "shear",
+   "file": "mock_{model}_b{b}_r{r}_SGC.npy",
+   "frame": "simulation",
+   "catalogue": "/global/cfs/cdirs/m5099/DESY3/DECADE_SGC.npy"
+  },
+  "BFD": {
+   "kind": "shear",
+   "file": "mock_{model}_b{b}_r{r}_BFD.npy",
+   "frame": "catalogue"
+  },
+  "KCMB": {
+   "kind": "kappa",
+   "file": "kappa_cmb_2048_b{b}.npy",
+   "frame": "simulation",
+   "mask": "/global/cfs/cdirs/m5099/misc/mgatti/gower_street_1p0_sbi_nside1024/statistics_inputs_v1/act_mask.npy",
+   "noise": null
+  }
+ },
+ "sets": {
+  "DESY6": {
+   "fields": [
+    "DESY6:0",
+    "DESY6:1",
+    "DESY6:2",
+    "DESY6:3"
+   ],
+   "peak_edges": "config/reference/v1/DESY6_extrema_edges.npz",
+   "pdf_norm": "config/reference/v1/DESY6_pdf_norm.npz"
+  },
+  "NGC": {
+   "fields": [
+    "NGC:0",
+    "NGC:1",
+    "NGC:2",
+    "NGC:3"
+   ],
+   "peak_edges": "config/reference/v1/NGC_extrema_edges.npz",
+   "pdf_norm": "config/reference/v1/NGC_pdf_norm.npz"
+  },
+  "SGC": {
+   "fields": [
+    "SGC:0",
+    "SGC:1",
+    "SGC:2",
+    "SGC:3"
+   ],
+   "peak_edges": "config/reference/v1/SGC_extrema_edges.npz",
+   "pdf_norm": "config/reference/v1/SGC_pdf_norm.npz"
+  },
+  "BFD": {
+   "fields": [
+    "BFD:0",
+    "BFD:1",
+    "BFD:2",
+    "BFD:3"
+   ],
+   "peak_edges": "config/reference/v1/BFD_extrema_edges.npz",
+   "pdf_norm": "config/reference/v1/BFD_pdf_norm.npz"
+  },
+  "DESY6+SGC": {
+   "fields": [
+    "DESY6+SGC:0",
+    "DESY6+SGC:1",
+    "DESY6+SGC:2",
+    "DESY6+SGC:3"
+   ],
+   "peak_edges": "config/reference/v1/DESY6+SGC_extrema_edges.npz",
+   "pdf_norm": "config/reference/v1/DESY6+SGC_pdf_norm.npz",
+   "default": false
+  },
+  "DESY6+SGC+NGC": {
+   "fields": [
+    "DESY6+SGC+NGC:0",
+    "DESY6+SGC+NGC:1",
+    "DESY6+SGC+NGC:2",
+    "DESY6+SGC+NGC:3"
+   ],
+   "peak_edges": "config/reference/v1/DESY6+SGC+NGC_extrema_edges.npz",
+   "pdf_norm": "config/reference/v1/DESY6+SGC+NGC_pdf_norm.npz",
+   "default": false
+  },
+  "DESY6xKCMB": {
+   "fields": [
+    "DESY6:0",
+    "DESY6:1",
+    "DESY6:2",
+    "DESY6:3",
+    "KCMB"
+   ],
+   "stats": [
+    "moments",
+    "cumulants"
+   ],
+   "combos": {
+    "cumulants": [
+     [
+      4
+     ]
+    ]
+   },
+   "default": false
+  },
+  "BFDxKCMB": {
+   "fields": [
+    "BFD:0",
+    "BFD:1",
+    "BFD:2",
+    "BFD:3",
+    "KCMB"
+   ],
+   "stats": [
+    "moments"
+   ],
+   "default": false
+  }
+ },
+ "statistics": {
+  "moments": {
+   "orders": [
+    2,
+    3
+   ]
+  },
+  "peaks": {
+   "combos": "production"
+  },
+  "minkowski": {
+   "nu": [
+    -3.5,
+    3.5,
+    14
+   ],
+   "combos": "production"
+  },
+  "pdf": {
+   "normalisation": "fiducial",
+   "edges": [
+    -4.0,
+    4.0,
+    20
+   ],
+   "combos": "production"
+  },
+  "cumulants": {
+   "orders": [
+    2,
+    3,
+    4
+   ],
+   "combos": "production"
+  },
+  "i3pcf": {
+   "pairs": {
+    "DESY6": "$I3PCF_PAIRS_DIR/DESY6_r{theta_Q}.h5",
+    "NGC": "$I3PCF_PAIRS_DIR/NGC_r{theta_Q}.h5",
+    "SGC": "$I3PCF_PAIRS_DIR/SGC_r{theta_Q}.h5",
+    "BFD": "$I3PCF_PAIRS_DIR/BFD_r{theta_Q}.h5"
+   },
+   "gpu_scale_groups": {
+    "default": [[50, 110], [70, 30]],
+    "NGC": [[50], [70, 110], [30]]
+   },
+   "bandlimit": {
+    "lmin": 50,
+    "lmax": 2000
+   },
+   "footprint": {
+    "BFD": {
+     "n3_mask": "/global/cfs/cdirs/m5099/DESY6_bfd/BFD_light_N3_mask.npz"
+    }
+   }
+  }
+ }
+}

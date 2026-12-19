@@ -1,0 +1,64 @@
+{
+ "30": {
+  "plan": "B",
+  "k": 4.0,
+  "n_patches": 56448,
+  "levels": [
+   1024,
+   1024,
+   512
+  ],
+  "pairs": 766844023,
+  "file_gb": 11.28,
+  "seconds": 1146,
+  "peak_rss_gb_so_far": 15.8,
+  "pixpoint_version": "8.1.0"
+ },
+ "50": {
+  "plan": "B",
+  "k": 4.0,
+  "n_patches": 18410,
+  "levels": [
+   1024,
+   1024,
+   512
+  ],
+  "pairs": 1615914274,
+  "file_gb": 17.53,
+  "seconds": 3119,
+  "peak_rss_gb_so_far": 22.5,
+  "pixpoint_version": "8.1.0"
+ },
+ "70": {
+  "plan": "B",
+  "k": 4.0,
+  "n_patches": 4384,
+  "levels": [
+   1024,
+   1024,
+   512,
+   256
+  ],
+  "pairs": 629303264,
+  "file_gb": 7.14,
+  "seconds": 1319,
+  "peak_rss_gb_so_far": 22.5,
+  "pixpoint_version": "8.1.0"
+ },
+ "110": {
+  "plan": "B",
+  "k": 4.0,
+  "n_patches": 3940,
+  "levels": [
+   512,
+   512,
+   512,
+   256
+  ],
+  "pairs": 563072040,
+  "file_gb": 5.62,
+  "seconds": 645,
+  "peak_rss_gb_so_far": 22.5,
+  "pixpoint_version": "8.1.0"
+ }
+}

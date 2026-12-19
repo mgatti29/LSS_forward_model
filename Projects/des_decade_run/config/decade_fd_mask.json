@@ -1,0 +1,17 @@
+{
+ "_doc": "Permanent DECADE low-coverage footprint cut C0.3 (production default since 2026-12-18, user decision; footprint_cut.py): removes the NSIDE-1024 RING data-frame pixels with DR3 griz fgmask fracdet f_D < 0.3 (1 outside the DR3 union) from the NGC and SGC data and mocks (make_mocks.py and measure/make_data_maps.py apply it by default; --no-decade-fd-mask reproduces the historical uncut footprint). DES Y6 and BFD are not cut. Masks built by Projects/sc_noise_unified/production/make_decade_fd_mask.py (home clone), copied byte-identically from v1 to v2/production (file names relative to products_dir, env DES_DECADE_SC_PRODUCTS; sha256 checked at load): measurement-mask area lost NGC 1.36% (86.4 deg2) / SGC 2.79% (114.6 deg2); covered area (sum f_D) lost 0.27% / 0.51%; galaxies lost per bin NGC 0.25-0.28%, SGC 0.73-0.78%.",
+ "threshold": 0.3,
+ "masks": {
+  "NGC": "decade_fd03_mask_NGC.npz",
+  "SGC": "decade_fd03_mask_SGC.npz"
+ },
+ "sha256": {
+  "NGC": "744599dfb9ce3d4b6689f71494f48a5c5e8057b8dc823cfa82d1afcf8f309d10",
+  "SGC": "b3db91718b111bde04eb21f89f42eb3a456e54e245e2eff19a0eab8b56abfb7c"
+ },
+ "products_dir": {
+  "env": "DES_DECADE_SC_PRODUCTS",
+  "default": "/global/cfs/cdirs/m5099/des_decade_run_outputs/sc_noise_unified/v2/production",
+  "_doc": "directory of the sc_removal and decade_fd03_mask files (stage it with the large inputs on other clusters; contents checked by sha256)"
+ }
+}
