@@ -266,3 +266,23 @@ Record durable findings in the KB (`bin/kb commit`, never push without asking): 
 Measurement of the regenerated mocks (CESGA/Ladon GPU; Hypatia or NERSC CPU) starts with the first finished
 batches, with the configuration and frozen products in this manifest. Changing any of them requires a new manifest
 version.
+
+## 7. Verify that the running campaign matches the production tag (read-only)
+
+Production tag: `des_decade_v0.4` = commit `0b34a7a43e315a007070f072167dfc535a2de976` (pushed 2026-12-19).
+Do not stop, resubmit or modify any running job. On a compute node (or the login node; the checks are light):
+
+```bash
+cd <checkout the campaign runs from>   # the repository used by run_node.sh / campaign_lpor_v2.conf
+git fetch origin --tags
+git show des_decade_v0.4:Projects/des_decade_run/hypatia/verify_campaign_vs_tag.sh > /tmp/vct.sh 2>/dev/null \
+  || git show origin/sc-lpor-batched:Projects/des_decade_run/hypatia/verify_campaign_vs_tag.sh > /tmp/vct.sh
+source Projects/des_decade_run/hypatia/env.sh        # sets $DES_DECADE_SC_PRODUCTS and the python env
+bash /tmp/vct.sh "$PWD" des_decade_v0.4 | tee ~/verify_v0.4_$(date +%Y%m%d_%H%M).log
+```
+
+The script checks (1) that the mock-generation code and configuration (library, make_mocks.py, footprint_cut.py,
+config/, campaign/env/node settings, measure/) are identical to the tag, committed and in the working tree; (2) the
+manifest sha256 of the SC products and pinned configs, plus deploy_check.py; (3) lists the live jobs with their working
+directories. Report the RESULT line and any MISMATCH lines back to NERSC. If the checkout is ahead of the tag only in
+files outside those paths (e.g. this script), it still matches.
