@@ -37,35 +37,88 @@ cd LSS_forward_model_lpor_v2 && git log --oneline -3      # record the commit (o
 
 Every command below uses `LFM=/share/lustre/mgatti/LSS_forward_model_lpor_v2`.
 
-## 2. Stage the six SC products and verify everything
+## 2. Deploy the transfer archive and verify everything
 
-The products are the four `sc_removal_<S>.npz` and the two `decade_fd03_mask_<S>.npz`, about 390 MB in total.
+All new inputs of lpor_v2 mock generation come in one archive, built at NERSC by `hypatia/make_transfer_archive.sh`
+(about 390 MB):
 
-- **Pinned by:** `config/large_inputs.json` (`sc_products`), `config/sc_priors.json` and
-  `config/decade_fd_mask.json`.
-- **Versioned manifest:** `hypatia/manifest_lpor_v2.json`. It also pins the config files, the measurement
-  configuration with its frozen products (PDF normalisation, extrema edges, mean-shear weights v1) and the i3PCF
-  pair checksum list.
+- `/global/cfs/cdirs/m5099/des_decade_run_outputs/sc_noise_unified/v2/transfer/lpor_v2_hypatia_<commit>.tar`
+- its `.tar.sha256`
+- its `.DEPLOY.tsv`, which lists file, size, sha256, NERSC source and Hypatia destination.
 
-The copy needs NERSC credentials (sshproxy/MFA). If you have none, ask the user to run this one line from a machine
-that has both:
+| Archive member | What it is | Hypatia destination |
+|---|---|---|
+| `sc_products/sc_removal_{DESY6,BFD}.npz`, `sc_removal_{NGC,SGC}_fd03.npz` | LPO-r reconstructions of the observed SC, fitted b in the broad bound [0.8, 2.8], nothing clipped | `$DES_DECADE_SC_PRODUCTS` = `/share/lustre/mgatti/des_decade_run_inputs/sc_noise_unified_v2_production/` |
+| `sc_products/decade_fd03_mask_{NGC,SGC}.npz` | DECADE fracdet >= 0.3 footprint masks | same directory |
+| `config/{sc_priors,sc_priors_historical,decade_fd_mask,large_inputs}.json`, `config/{campaign_lpor_v2.conf,env.sh}` | prescription, SC bias priors U[0.6,1.8]/[0.7,2.0]/[0.8,2.6]/[1.0,2.8], footprint, product pins, campaign, environment | already in the checkout; reference copies only, which must be identical to `$LFM/Projects/des_decade_run/{config,hypatia}/` |
+| `manifest_lpor_v2.json`, `DEPLOY.tsv`, `SHA256SUMS` | versioned manifest and checksums | keep with the archive |
+
+There is no separate noise-variance reference product: lpor_v2 normalises every realisation analytically from the
+sc_removal products. Every other mock-generation input (catalogues, n(z), BFD N3 mask, simulations, delta_b) is
+unchanged and already staged for the historical campaign.
+
+The copy needs NERSC credentials (sshproxy/MFA). If you have none, ask the user to run the rsync line:
 
 ```bash
-rsync -avL --progress <nersc-user>@dtn01.nersc.gov:/global/cfs/cdirs/m5099/des_decade_run_outputs/sc_noise_unified/v2/production/ \
-      /share/lustre/mgatti/des_decade_run_inputs/sc_noise_unified_v2_production/
-# only the six *.npz are needed; -L: the NERSC directory holds symlinks
+T=/share/lustre/mgatti/des_decade_run_inputs/transfer && mkdir -p $T && cd $T
+rsync -av --progress <nersc-user>@dtn01.nersc.gov:/global/cfs/cdirs/m5099/des_decade_run_outputs/sc_noise_unified/v2/transfer/lpor_v2_hypatia_<commit>.tar{,.sha256} .
+# then, on a compute node:
+sha256sum -c lpor_v2_hypatia_<commit>.tar.sha256
+tar -xf lpor_v2_hypatia_<commit>.tar && cd lpor_v2_hypatia_<commit> && sha256sum -c SHA256SUMS
+source $LFM/Projects/des_decade_run/hypatia/env.sh                      # sets DES_DECADE_SC_PRODUCTS
+mkdir -p $DES_DECADE_SC_PRODUCTS && cp -n sc_products/*.npz $DES_DECADE_SC_PRODUCTS/   # -n: never overwrite
+for f in sc_priors.json sc_priors_historical.json decade_fd_mask.json large_inputs.json; do
+    cmp config/$f $LFM/Projects/des_decade_run/config/$f; done
+for f in campaign_lpor_v2.conf env.sh; do cmp config/$f $LFM/Projects/des_decade_run/hypatia/$f; done
+cd $LFM/Projects/des_decade_run/hypatia && $PY sc_manifest.py verify        # full sha256; must print OK
 ```
 
-Then, on a compute node:
+- **If a product already exists in `$DES_DECADE_SC_PRODUCTS` with different content:** stop and report it. Never
+  overwrite it.
+- **If `cmp` fails:** the checkout is not the archive's commit. Check out the commit named in `DEPLOY.tsv` (or the
+  release tag) and do not edit files to make them match.
+- **If `sc_manifest.py verify` FAILs:** you have a stale or partial copy, or a checkout that is not the manifest's
+  commit. Fix the cause; never edit the manifest to make it pass.
+
+**Not yet deployable:** two changes to the measurement side are still under validation at NERSC and are not part of
+this archive:
+
+- versioned NGC/SGC i3PCF pair files whose aperture areas follow the C0.3 footprint;
+- an opt-in fix to the Minkowski pixel set.
+
+They come later, as a new manifest version. Mock generation does not depend on them.
+
+### 2b. Dependencies
+
+lpor_v2 adds no NERSC-only path to mock generation. Every SC product path resolves through
+`$DES_DECADE_SC_PRODUCTS`, and every large input through `$DES_DECADE_INPUTS`, both set in `env.sh`. The only new
+Python imports are `scipy.optimize.brentq` and the repository modules `LSS_forward_model.source_clustering` and
+`Projects/des_decade_run/footprint_cut.py`. Check them, with the products and the large inputs, in the production environment on a compute node:
 
 ```bash
-source $LFM/Projects/des_decade_run/hypatia/env.sh          # sets DES_DECADE_SC_PRODUCTS
-cd $LFM/Projects/des_decade_run/hypatia
-$PY sc_manifest.py verify                                    # full sha256: 6 products + 27 files in git; must print OK
+source $LFM/Projects/des_decade_run/hypatia/env.sh
+cd $LFM/Projects/des_decade_run/hypatia && $PY deploy_check.py
 ```
 
-A FAIL means a stale or partial copy, or a checkout that is not the manifest's commit. Fix the cause; never edit the
-manifest to make it pass. `smoke_test.sh` re-checks the products at start.
+`deploy_check.py` (tested at NERSC: all OK) checks the following:
+
+- the packages and the new imports;
+- that every SC product resolves through `$DES_DECADE_SC_PRODUCTS`, with no fallback to the NERSC default, passes
+  its sha256 and loads as v2 with b bounds [0.8, 2.8];
+- the two masks;
+- that every large input exists in `$DES_DECADE_INPUTS` with its configured size;
+- that no hard-coded `/global/` or `/pscratch/` path is reachable on the mock path.
+
+Report its full output. Any FAIL blocks the deployment.
+
+The definitive test is the smoke test, which loads every product with its sha256 check and makes one simulation's
+mocks:
+
+```bash
+sbatch -p CORES64 -N1 -n1 --exclusive --mem=0 --export=ALL,LFM=$LFM,SC_PRESCRIPTION=production smoke_test.sh X <runsX run dir>
+```
+
+It writes to `/share/lustre/mgatti/des_decade_smoke/...`, not the campaign roots.
 
 ## 3. Audit the historical MOCK_PROCS=4 runs (read-only)
 
