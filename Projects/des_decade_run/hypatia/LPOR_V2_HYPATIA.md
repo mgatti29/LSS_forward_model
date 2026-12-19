@@ -80,14 +80,18 @@ cd $LFM/Projects/des_decade_run/hypatia && $PY sc_manifest.py verify        # fu
 - **If `sc_manifest.py verify` FAILs:** you have a stale or partial copy, or a checkout that is not the manifest's
   commit. Fix the cause; never edit the manifest to make it pass.
 
-**Not yet deployable:** two changes to the measurement side are still under validation at NERSC and are not part of
-this archive:
+**Measurement-side changes (committed 2026-12-19, not needed for mock generation):**
 
-- versioned NGC/SGC i3PCF pair files whose aperture areas follow the C0.3 footprint (built at NERSC 2026-12-19 as
-  `fd03_v1`, `measure/config/I3PCF_PAIRS.md`; needed only by the GPU i3PCF measurement);
-- an opt-in fix to the Minkowski pixel set.
+- **DECADE i3PCF pair files `fd03_v1`.** NGC/SGC pair files whose aperture areas follow the C0.3 footprint;
+  `measure.json` selects them through `statistics.i3pcf.pairs_cut` and `$I3PCF_PAIRS_FD03_DIR`. Only the GPU i3PCF
+  measurement needs them. Transfer them to the GPU measurement site (CESGA/Ladon), not to Hypatia's mock pipeline:
+  - NERSC master copy: `/global/cfs/cdirs/des/mgatti/i3pcf_pairs/pixpoint_8.1.0_planB_fd03_v1/`, 8 files, 116 GB;
+  - checksums: `measure/config/i3pcf_pairs_fd03_v1.sha256`;
+  - check with `measure/slurm/verify_i3pcf_pairs.sh`.
+- **Minkowski pixel sets.** `statistics.minkowski.pixels` (interior, interior2) and `.normalisation` (pixels) are
+  opt-in. Production measures the historical estimator until the user decides otherwise.
 
-They come later, as a new manifest version. Mock generation does not depend on them.
+The manifest pins both through `measure.json` and the checksum lists.
 
 ### 2b. Dependencies
 
