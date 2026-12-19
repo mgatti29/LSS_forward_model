@@ -1,12 +1,12 @@
 {
  "_doc": "Versioned manifest of everything the lpor_v2 LCDM regeneration needs on Hypatia, and its verifier.",
  "version": "lpor_v2",
- "built": "2026-12-19 02:39:43 PST",
+ "built": "2026-12-19 05:34:51 PST",
  "code": {
   "repository": "git@github.com:mgatti29/LSS_forward_model.git",
   "branch": "sc-lpor-batched",
-  "commit_at_build": "1f3b2fe3f260020a788b8fad1bb82ce15bd9becf",
-  "worktree_clean": false
+  "commit_at_build": "8c85e2ac9189b36b07a4ec379c1e76f35a12dee3",
+  "worktree_clean": true
  },
  "sc_products": {
   "env": "DES_DECADE_SC_PRODUCTS",
@@ -87,8 +87,8 @@
  },
  "measurement": {
   "measure/config/measure.json": {
-   "size": 8808,
-   "sha256": "5f17af435e58467d503f28d43a40ec732001a0011b90af991fa53da314b807da"
+   "size": 9387,
+   "sha256": "c895e2f8b13a5f99ed1342ba270c3083f1817b181c69443df759af81a9c9786a"
   },
   "measure/config/i3pcf_pairs.sha256": {
    "size": 1244,
