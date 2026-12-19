@@ -55,5 +55,37 @@
    "sha256": "4844314733ee3c603b504d25b6601003decb17db230fb2d41dec9f515bb28751",
    "source": "/global/cfs/cdirs/m5099/DESY6_bfd/BFD_light_N3_meta.json"
   }
+ },
+ "sc_products": {
+  "_doc": "Frozen SC products of the production prescription lpor_v2 (config/sc_priors.json sc_removal) and the DECADE C0.3 masks (config/decade_fd_mask.json), read by make_mocks.py from $DES_DECADE_SC_PRODUCTS (default: source_dir, NERSC) and checked against the sha256 below (the same as in those two configs; tests/test_sc_products_manifest.py). Stage the six files byte-identically (rsync -L source_dir/ to $DES_DECADE_SC_PRODUCTS; Hypatia: /share/lustre/mgatti/des_decade_run_inputs/sc_noise_unified_v2_production, set in hypatia/env.sh). Not needed by the historical prescription.",
+  "env": "DES_DECADE_SC_PRODUCTS",
+  "source_dir": "/global/cfs/cdirs/m5099/des_decade_run_outputs/sc_noise_unified/v2/production",
+  "hypatia_dir": "/share/lustre/mgatti/des_decade_run_inputs/sc_noise_unified_v2_production",
+  "files": {
+   "decade_fd03_mask_NGC.npz": {
+    "size": 140230,
+    "sha256": "744599dfb9ce3d4b6689f71494f48a5c5e8057b8dc823cfa82d1afcf8f309d10"
+   },
+   "decade_fd03_mask_SGC.npz": {
+    "size": 160574,
+    "sha256": "b3db91718b111bde04eb21f89f42eb3a456e54e245e2eff19a0eab8b56abfb7c"
+   },
+   "sc_removal_BFD.npz": {
+    "size": 96202330,
+    "sha256": "880a2f3058af5d4512cdf22f66f36aa1a02d77cfc8e879a0067fc615b0e465fe"
+   },
+   "sc_removal_DESY6.npz": {
+    "size": 93871354,
+    "sha256": "353865efeadee89f44e6e6f8766570beba9e35f178403bacf264ceaca57e6126"
+   },
+   "sc_removal_NGC_fd03.npz": {
+    "size": 122498140,
+    "sha256": "622d574ea15e7de5de307b897d1e0e836223719812a7f64555dccac0523266df"
+   },
+   "sc_removal_SGC_fd03.npz": {
+    "size": 77742900,
+    "sha256": "baa932d4b525ca36a0dcbf2a95615e0c408f398ed54b1918e435725b51036227"
+   }
+  }
  }
 }

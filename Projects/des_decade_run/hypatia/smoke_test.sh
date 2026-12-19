@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Benchmark / smoke test on Hypatia: one simulation from the tarballs (FoF + lightcone extraction), the three stages:
 # IA halo lightcone, baryonification of both draws + kappa_CMB, mocks of baryon draw 0 / rotation 0 (all samples,
-# halo IA + NLA); output in a scratch directory (not the simulation).
+# halo IA + NLA); output in a scratch directory (not the simulation).  SC prescription SC_PRESCRIPTION (default
+# production: lpor_v2 + DECADE C0.3, needs the SC products staged in $DES_DECADE_SC_PRODUCTS; historical: the campaign
+# started before 2026-12-18).
 # Timings per stage and peak RSS: OUT/{prep,baryons,mocks}_done.json and the job log.
 #
 # usage: sbatch -p PART -N1 -n1 -c CORES --mem=MEM smoke_test.sh SUITE RUN_DIR
@@ -29,10 +31,25 @@ bad = [f"{k}: {v['file']}" for k, v in files.items() if k != 'cat_BFD' and
        (not (stage/v['file']).exists() or (stage/v['file']).stat().st_size != v['size'])]
 assert not bad, f'missing or wrong size in {stage}: {bad}'
 print('staged inputs OK')
+# SC products of the production prescription (sc_removal_*.npz, decade_fd03_mask_*.npz): size and sha256
+import hashlib
+spec = json.loads(Path('config/large_inputs.json').read_text())['sc_products']
+prod = Path(os.environ.get(spec['env']) or spec['source_dir'])
+def sha(f):
+    h = hashlib.sha256()
+    with open(f, 'rb') as fh:
+        for chunk in iter(lambda: fh.read(1 << 24), b''):
+            h.update(chunk)
+    return h.hexdigest()
+bad = [n for n, v in spec['files'].items() if not (prod/n).exists() or (prod/n).stat().st_size != v['size']
+       or sha(prod/n) != v['sha256']]
+if bad and os.environ.get('SC_PRESCRIPTION', 'production') != 'historical':
+    raise SystemExit(f'SC products missing or wrong in {prod}: {bad}')
+print(f'SC products in {prod}:', 'OK' if not bad else f'missing {bad} (historical prescription: not needed)')
 PY
 mkdir -p "$OUT"
 id="smoke/runs${suite}/$(basename "$sim")"
-common=(--sim-id "$id" --nproc "${SLURM_CPUS_PER_TASK:-$(nproc)}")
+common=(--sim-id "$id" --nproc "${SLURM_CPUS_PER_TASK:-$(nproc)}" --sc-prescription "${SC_PRESCRIPTION:-production}")
 tars=(--fof-tar "$TAR_ROOT/$(basename "$sim").fof.tar.gz" --lightcone-tar "$TAR_ROOT/$(basename "$sim").tar.gz")
 
 # 1. prep (FoF extraction, IA halo lightcone) -- extracted files deleted, IA lightcone kept for steps 2 and 3

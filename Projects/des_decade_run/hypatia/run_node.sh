@@ -7,7 +7,10 @@
 #
 # usage: STAGE=prep|baryons|mocks sbatch -p PART --exclusive -c CORES --mem=0 run_node.sh SUITE MANIFEST
 #   env: CTL (set by campaign_ctl.py: run a controller pass at the end), CLASS (lcdm | wcdm | w0wacdm, sets the workers), WORKERS, NPROC (processes per simulation), MOCK_PROCS, MODELS (default auto: halo + NLA for LCDM, halo only otherwise), SAVE_EXTRA
-#        ("noiseless noise" for validation subsets), FLOAT32 (default "outputs fields numerators"), STALL_S, LFM, TAR_ROOT
+#        ("noiseless noise" for validation subsets), FLOAT32 (default "outputs fields numerators"), STALL_S, LFM, TAR_ROOT,
+#        SC_PRESCRIPTION (default historical: the campaign started before 2026-12-18; production = lpor_v2 + DECADE C0.3,
+#        only with OUT_ROOT), OUT_ROOT (outputs in OUT_ROOT/runs<SUITE>/<run> instead of the simulation directories),
+#        CAMPAIGN_CONF (the controller configuration of the end-of-job pass; default campaign.conf)
 # Workers per partition, stage and class: node_settings.sh (read at job start from $LFM).
 #SBATCH -J dd_node
 #SBATCH -N 1
@@ -42,17 +45,24 @@ MODELS=${MODELS:-auto}              # auto: halo + NLA for LCDM simulations, hal
 FLOAT32=${FLOAT32:-outputs fields numerators}
 STALL_S=${STALL_S:-7200}            # no log output for this long: a forked worker was killed, end the job
 TAR_ROOT=${TAR_ROOT:-/share/gowerst/ucapwhi/GowerStreetExtendedSims/runs${suite}}
+SC_PRESCRIPTION=${SC_PRESCRIPTION:-historical}   # explicit: make_mocks.py defaults to production since 2026-12-18
+OUT_ROOT=${OUT_ROOT:-}
+CAMPAIGN_CONF=${CAMPAIGN_CONF:-campaign.conf}
+if [[ $SC_PRESCRIPTION != historical && -z $OUT_ROOT ]]; then
+    echo "SC_PRESCRIPTION=$SC_PRESCRIPTION needs OUT_ROOT: the simulation directories hold historical mocks"; exit 1
+fi
 source "$LFM/Projects/des_decade_run/hypatia/env.sh"   # not dirname $0: sbatch runs a spool copy
 
 echo "job ${SLURM_JOB_ID:-local} on $(hostname) ($PART): $(wc -l < "$manifest") simulations, stage $STAGE," \
      "$WORKERS workers x $NPROC processes, mock procs $MOCK_PROCS, models $MODELS, float32 $FLOAT32," \
-     "save extra ${SAVE_EXTRA:-none}"
+     "save extra ${SAVE_EXTRA:-none}, SC prescription $SC_PRESCRIPTION, output ${OUT_ROOT:-simulation directories}"
 echo "package $(git -C "$LFM" rev-parse HEAD) ($(git -C "$LFM" rev-parse --abbrev-ref HEAD))"
 log=$(mktemp -p "${TMPDIR:-/tmp}" run_node.XXXX.log)
 start=$(date +%s)
 setsid "$PY" -u "$LFM/Projects/des_decade_run/make_mocks.py" --manifest "$manifest" --workers "$WORKERS" --nproc "$NPROC" \
     --mock-procs "$MOCK_PROCS" --stage "$STAGE" --models $MODELS --tar-root "$TAR_ROOT" --cleanup \
-    --float32 $FLOAT32 --save-extra ${SAVE_EXTRA:-} > >(tee "$log") 2>&1 &
+    --float32 $FLOAT32 --save-extra ${SAVE_EXTRA:-} --sc-prescription "$SC_PRESCRIPTION" ${OUT_ROOT:+--out-root "$OUT_ROOT"} \
+    > >(tee "$log") 2>&1 &
 pid=$!                              # session leader: kill -- -$pid reaches the forked workers and their pools
 while kill -0 $pid 2>/dev/null; do
     sleep 300
@@ -67,10 +77,14 @@ rm -f "$log"
 echo "wall $(( $(date +%s) - start )) s, exit $rc"
 [[ -n "${SLURM_JOB_ID:-}" ]] && sacct -j "$SLURM_JOB_ID" --format=JobID,Elapsed,MaxRSS,TotalCPU,State || true
 if [[ -n "${CTL:-}" ]]; then        # jobs submitted by campaign_ctl.py: a pass of the controller (retries, new chunks)
-    ( cd "$LFM/Projects/des_decade_run/hypatia" && timeout 1800 /usr/bin/python3 campaign_ctl.py --submit --quiet \
-        >> logs/ctl.log 2>&1 ) || echo "controller pass failed (see logs/ctl.log)"
+    name=$(basename "$CAMPAIGN_CONF" .conf); name=${name#campaign}       # campaign.conf -> logs/ctl.log
+    ( cd "$LFM/Projects/des_decade_run/hypatia" && timeout 1800 /usr/bin/python3 campaign_ctl.py --conf "$CAMPAIGN_CONF" \
+        --submit --quiet >> "logs/ctl$name.log" 2>&1 ) || echo "controller pass failed (see logs/ctl$name.log)"
     ( cd "$LFM/Projects/des_decade_run/hypatia"        # re-seed the heartbeat if none is queued or running
-      [[ ! -e manifests/STOP_HEARTBEAT && -z $(squeue -h -u "$USER" -n ctl_heartbeat -o %i) ]] \
-          && sbatch --parsable --export=ALL,HERE="$PWD" ctl_heartbeat.sh | sed 's/^/heartbeat re-seeded: /' ) || true
+      man=$(/usr/bin/python3 campaign_ctl.py --conf "$CAMPAIGN_CONF" --get MANIFESTS)
+      hb=$(/usr/bin/python3 campaign_ctl.py --conf "$CAMPAIGN_CONF" --get HEARTBEAT)
+      [[ ! -e $man/STOP_HEARTBEAT && -z $(squeue -h -u "$USER" -n "$hb" -o %i) ]] \
+          && sbatch --parsable -J "$hb" -o "logs/$hb.out" --export=ALL,HERE="$PWD",CAMPAIGN_CONF="$CAMPAIGN_CONF" \
+             ctl_heartbeat.sh | sed 's/^/heartbeat re-seeded: /' ) || true
 fi
 exit $rc

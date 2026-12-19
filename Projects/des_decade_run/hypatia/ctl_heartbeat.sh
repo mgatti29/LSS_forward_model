@@ -7,8 +7,10 @@
 # lock on Lustre (cluster-wide on compute nodes), so passes from production jobs' end hooks cannot overlap either.
 # run_node.sh re-seeds a heartbeat at the end of every production job if none is queued.
 # Stop it: touch manifests/STOP_HEARTBEAT (or scancel -n ctl_heartbeat).
+# Another campaign (CAMPAIGN_CONF): its own job name (HEARTBEAT of the configuration) and MANIFESTS/STOP_HEARTBEAT.
 #
 # usage: sbatch ctl_heartbeat.sh        (from Projects/des_decade_run/hypatia)
+#        sbatch -J HEARTBEAT --export=ALL,CAMPAIGN_CONF=campaign_lpor_v2.conf ctl_heartbeat.sh
 #SBATCH -J ctl_heartbeat
 #SBATCH -p CORES40,RCIF,CORES64,SMP
 #SBATCH -n 1
@@ -22,10 +24,15 @@ set -u
 HERE=${HERE:-/share/lustre/mgatti/lfm_opt/Projects/des_decade_run/hypatia}
 cd "$HERE"
 EVERY=${CTL_EVERY:-1800}
-[[ -e manifests/STOP_HEARTBEAT ]] && { echo "$(date '+%F %T') STOP_HEARTBEAT present, not running"; exit 0; }
-if [[ -z $(squeue -h -u "$USER" -n ctl_heartbeat -t PENDING -o %i) ]]; then
-    sbatch --parsable --begin=now+"$EVERY" --export=ALL,HERE="$HERE" ctl_heartbeat.sh \
-        | sed "s/^/$(date '+%F %T') next heartbeat: /"
+CAMPAIGN_CONF=${CAMPAIGN_CONF:-campaign.conf}
+name=$(basename "$CAMPAIGN_CONF" .conf); name=${name#campaign}      # campaign.conf -> logs/ctl.log
+ctl_log=logs/ctl${name}.log
+man=$(/usr/bin/python3 campaign_ctl.py --conf "$CAMPAIGN_CONF" --get MANIFESTS)
+hb=$(/usr/bin/python3 campaign_ctl.py --conf "$CAMPAIGN_CONF" --get HEARTBEAT)
+[[ -e $man/STOP_HEARTBEAT ]] && { echo "$(date '+%F %T') STOP_HEARTBEAT present, not running"; exit 0; }
+if [[ -z $(squeue -h -u "$USER" -n "$hb" -t PENDING -o %i) ]]; then
+    sbatch --parsable -J "$hb" -o "logs/$hb.out" --begin=now+"$EVERY" --export=ALL,HERE="$HERE",CAMPAIGN_CONF="$CAMPAIGN_CONF" \
+        ctl_heartbeat.sh | sed "s/^/$(date '+%F %T') next heartbeat: /"
 fi
-timeout 1500 /usr/bin/python3 campaign_ctl.py --submit --quiet >> logs/ctl.log 2>&1 \
-    || echo "$(date '+%F %T') controller pass failed on $(hostname -s) (see logs/ctl.log)"
+timeout 1500 /usr/bin/python3 campaign_ctl.py --conf "$CAMPAIGN_CONF" --submit --quiet >> "$ctl_log" 2>&1 \
+    || echo "$(date '+%F %T') controller pass failed on $(hostname -s) (see $ctl_log)"

@@ -35,8 +35,8 @@ status ('current'/'legacy') is recorded in every mock, in kappa_cmb_2048_meta.js
 
 Seeds are stable hashes of (simulation id, purpose, b, r, sample), so a re-run reproduces every draw.
 
-usage: make_mocks.py SIM [--out DIR] [--models halo nla] [--samples DESY6 BFD NGC SGC] [--baryons 0 1]
-                         [--rots 0 1 2 3] [--stage all|prep|baryons|mocks] [--halo-catalog PATH]
+usage: make_mocks.py SIM [--out DIR | --out-root DIR] [--models halo nla] [--samples DESY6 BFD NGC SGC]
+                         [--baryons 0 1] [--rots 0 1 2 3] [--stage all|prep|baryons|mocks] [--halo-catalog PATH]
                          [--fof-tar PATH] [--lightcone-tar PATH] [--no-kappa-cmb] [--cleanup]
                          [--sc-prescription production|historical] [--[no-]decade-fd-mask] [--sc-noise-norm ...]
                          [--sc-priors ...]
@@ -48,10 +48,15 @@ bin (sc_noise_norm 'lpor', no kurtosis matching); SC bias drawn from the per-bin
 the permanent C0.3 footprint (config/decade_fd_mask.json).  --sc-prescription historical reproduces des_decade_v0.3
 (config/sc_priors_historical.json: U[0.8, 1.7], calibrated SC noise for mdet/DECADE, analytic for BFD count, uncut
 footprint) bit for bit.  An output directory holds one prescription only (sc_prescription.json, written by the mocks
-stage; directories with mocks written before this file existed are historical): use a separate --out for each.
-The SC products (sc_removal_*.npz, decade_fd03_mask_*.npz) are read from $DES_DECADE_SC_PRODUCTS (default the NERSC
-v2/production directory) and checked against their sha256.
+stage; directories with mocks written before this file existed are historical): use a separate --out / --out-root
+for each.  The SC products (sc_removal_*.npz, decade_fd03_mask_*.npz) are read from $DES_DECADE_SC_PRODUCTS (default
+the NERSC v2/production directory) and checked against their sha256.
 
+Output directories: --out DIR (one SIM), or --out-root ROOT: ROOT/<parent>/<name> of every SIM (e.g.
+ROOT/runsX/run00012; the regeneration of a campaign with another SC prescription, Hypatia campaign_lpor_v2.conf).
+Inputs already in the simulation directory are used from there: delta_b_1024_{b}.npy and sys_baryo_{b}.npy (never
+rebaryonified), and an IA halo lightcone halo_catalog_ia.parquet still present there (hard-linked by the prep stage
+instead of rebuilt).
 """
 import argparse
 import copy
@@ -156,6 +161,22 @@ def delta_b_status(dens_path, halo_catalog):
         if (cat.exists() and 'distance_convention' in halo_lightcone_provenance(cat)
                 and cat.stat().st_mtime <= dens_path.stat().st_mtime):
             return 'current'
+    return recorded_delta_b_status(dens_path)
+
+
+def recorded_delta_b_status(dens_path):
+    """'current' if the stage that used DENS_PATH next to it recorded it as such (kappa_cmb_2048_meta.json of the
+    baryon stage, mocks_done.json of the mocks stage: delta_b_halo_lightcone) after it was written, else 'legacy'.
+    The IA halo lightcone it was checked against is deleted after the mocks (--cleanup): a regeneration of the mocks
+    in another output directory rebuilds it, newer than the density, and relies on this record."""
+    b = dens_path.stem.rsplit('_', 1)[-1]
+    for rec in (dens_path.parent/'kappa_cmb_2048_meta.json', dens_path.parent/'mocks_done.json'):
+        try:
+            status = json.loads(rec.read_text()).get('delta_b_halo_lightcone', {}).get(b)
+            if status == 'current' and rec.stat().st_mtime >= dens_path.stat().st_mtime:
+                return 'current'
+        except (OSError, ValueError, AttributeError):
+            continue
     return 'legacy'
 
 
@@ -574,6 +595,16 @@ def check_prescription(out, signature):
     f.write_text(json.dumps(signature, indent=1) + '\n')
 
 
+def out_dir(sim, args, out=None):
+    """Output directory of simulation SIM: OUT (--out, one SIM), --out-root ROOT/<parent>/<name>, or SIM itself."""
+    sim = Path(sim).resolve()
+    if out is not None:
+        return Path(out).resolve()
+    if getattr(args, 'out_root', None) is not None:
+        return (args.out_root/sim.parent.name/sim.name).resolve()
+    return sim
+
+
 _GIT = []
 
 
@@ -670,6 +701,16 @@ def prepare(sim, out, args, sims_parameters, shells_info, timings):
     if halo_catalog.exists():
         require_current_halo_catalog(halo_catalog, 'IA halo lightcone')
         return halo_catalog
+    own = sim/'halo_catalog_ia.parquet'     # output elsewhere (--out-root): the simulation's own one, if still there
+    if args.halo_catalog is None and out != sim and own.exists():
+        try:
+            if 'distance_convention' in halo_lightcone_provenance(own):
+                os.link(own, halo_catalog)   # hard link: survives the deletion of the original after its mocks
+                timings['halo_lightcone_linked'] = str(own)
+                log(f'IA halo lightcone: hard link to {own}')
+                return halo_catalog
+        except Exception as e:               # deleted meanwhile, other filesystem: build it
+            log(f'IA halo lightcone: no link to {own} ({e}); building it')
     t0 = time.time()
     fof_job = None
     ia_steps = np.asarray(shells_info['Step'])[np.asarray(shells_info['z_near']) < Z_MAX_IA]
@@ -788,7 +829,7 @@ def process_sim(sim, args, samples, out=None, sim_id=None):
     """Stages of one simulation, according to args.stage: prep (IA halo lightcone), baryons (baryonified density
     of both draws, kappa_CMB), mocks; 'all' runs the three in turn.  Finished stages (STAGE_done.json) are skipped."""
     sim = sim.resolve()
-    out = (out or sim).resolve()
+    out = out_dir(sim, args, out)
     out.mkdir(parents=True, exist_ok=True)
     sim_id = sim_id or f'{sim.parent.name}/{sim.name}'
     LOG_TAG[0] = sim_id
@@ -1078,6 +1119,10 @@ def main():
                     help='prep: IA halo lightcone; baryons: baryonified density (both draws) + kappa_CMB; '
                          'mocks: shear mocks; all: the three in turn')
     ap.add_argument('--out', type=Path, help='output directory (default: the simulation directory; one SIM only)')
+    ap.add_argument('--out-root', type=Path,
+                    help='outputs in OUT_ROOT/<parent>/<name> of every SIM instead of the simulation directory '
+                         '(e.g. a regeneration with another SC prescription; inputs of the simulation directory -- '
+                         'delta_b, sys_baryo, an existing IA halo lightcone -- are used from there)')
     ap.add_argument('--sim-id', help='identifier for the seeds (default: <parent>/<name> of SIM; one SIM only)')
     ap.add_argument('--models', nargs='+', default=['halo'], choices=['halo', 'nla', 'auto'],
                     help="IA models; 'auto' (alone): halo and NLA for LCDM simulations, halo only otherwise")
@@ -1134,8 +1179,10 @@ def main():
         ap.error('no simulation given')
     if len(sims) > 1 and (args.out or args.sim_id or args.fof_tar or args.lightcone_tar or args.halo_catalog):
         ap.error('--out, --sim-id, --fof-tar, --lightcone-tar, --halo-catalog need a single SIM (use --tar-root)')
+    if args.out and args.out_root:
+        ap.error('--out and --out-root are exclusive')
     log('SC prescription', args.sc_signature['prescription'], 'sc_noise_norm', sc_noise_norm,
-        'DECADE footprint cut', bool(use_fd_mask))
+        'DECADE footprint cut', bool(use_fd_mask), *(['output root', args.out_root] if args.out_root else []))
     requested_workers = max(1, args.workers)
     args.workers = max(1, min(args.workers, len(sims)))
     NPROC = args.nproc or max(1, NPROC//args.workers)
@@ -1194,7 +1241,7 @@ def main():
                     procs.append(q)
     # simulations without the done marker of the requested stage(s): failed, or lost with a killed worker
     last = 'mocks' if args.stage == 'all' else args.stage
-    outs = [(args.out or sim) for sim in sims]
+    outs = [out_dir(sim, args, args.out) for sim in sims]
     incomplete = [str(o) for o in outs if not (Path(o)/f'{last}_done.json').exists()]
     LOG_TAG[0] = ''
     if incomplete:

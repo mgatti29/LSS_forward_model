@@ -18,7 +18,7 @@ shared by the four samples; per sample an n(z)/m draw, a source-clustering draw 
 | `config/samples.json` | the four samples: catalogue, n(z)/m model, SC calibration, map maker |
 | `config/large_inputs.json` | catalogues and n(z)/m realisations staged outside git (file name, size, sha256, NERSC source) |
 | `data/` | SC v2 calibrations (`SC_v2_*_nside1024_sim1.json`) and mean n(z) of each sample |
-| `hypatia/` | `smoke_test.sh`, `make_manifest.sh`, `submit_mocks.sh` |
+| `hypatia/` | campaign controller (`campaign_ctl.py`, `campaign.conf`, `campaign_lpor_v2.conf`), `run_node.sh`, `node_settings.sh`, `make_manifest.py`, `smoke_test.sh` |
 | `measure/` | summary-statistics measurement of the mocks (moments, peaks/minima, Minkowski functionals, PDF, cumulants per sample; `LSS_forward_model.summary_statistics`), calibration of the frozen PDF normalisation and extrema edges, coverage check, joint data vectors; see `measure/README.md` |
 | `hypatia/measure/` | measurement jobs on Hypatia: `env.sh`, `make_manifest.sh`, `bench.sh`, `submit_measure.sh reference\|production` |
 
@@ -44,13 +44,28 @@ shared by the four samples; per sample an n(z)/m draw, a source-clustering draw 
 
 `DES_DECADE_INPUTS` (default `/global/cfs/cdirs/m5099/des_decade_run_inputs`, symlinks at NERSC) must contain the files
 of `config/large_inputs.json`, except `cat_BFD` (unused).  On Hypatia: `rsync -L` to `/share/lustre/mgatti/des_decade_run_inputs`.
+The production SC prescription also reads the six frozen SC products listed under `sc_products` of the same file
+(`sc_removal_{DESY6,BFD,NGC_fd03,SGC_fd03}.npz`, `decade_fd03_mask_{NGC,SGC}.npz`, sha256-checked at load) from
+`$DES_DECADE_SC_PRODUCTS`; on Hypatia: `rsync -L
+/global/cfs/cdirs/m5099/des_decade_run_outputs/sc_noise_unified/v2/production/
+/share/lustre/mgatti/des_decade_run_inputs/sc_noise_unified_v2_production/` (the default of `hypatia/env.sh`;
+`hypatia/smoke_test.sh` checks size and sha256).
 
 ## Hypatia
 
-* `sbatch -p CORES64 --ntasks=1 --cpus-per-task=64 --mem=480G hypatia/smoke_test.sh SUITE RUN_DIR`: one simulation,
-  b0 r0, halo IA, kappa_CMB into a scratch directory; checks the staged inputs first.
-* `hypatia/make_manifest.sh SUITE N`: simulations without `mocks_done.json` that have the inputs, in chunks of N.
-* `hypatia/submit_mocks.sh SUITE MANIFEST`: one node per job, one task per simulation.  Peak RSS 170 GB per
-  simulation -> 2 per 480 GB node (`--ntasks=2 --cpus-per-task=32 --mem=480G`); ~2.3 h for 2 baryon draws x 2 rotations x 2 IA models.
+Staged pipeline (`make_mocks.py --stage prep|baryons|mocks`, several simulations per node with `--workers`), run by the
+campaign controller `hypatia/campaign_ctl.py` (configuration `hypatia/campaign.conf`, jobs `hypatia/run_node.sh`,
+workers per node `hypatia/node_settings.sh`, heartbeat `hypatia/ctl_heartbeat.sh`).
+
+* `campaign.conf`: the campaign started before 2026-12-18, `SC_PRESCRIPTION="historical"` (pinned: its mocks stay
+  identical to those already made), outputs in the simulation directories.
+* `campaign_lpor_v2.conf`: regeneration of the LCDM suites runsX/runsW with the production prescription lpor_v2 + C0.3
+  into `OUT_ROOT/OUT_TAG/runs<SUITE>/<run>` (`make_mocks.py --out-root`), stages prep (IA halo lightcone, rebuilt: the
+  historical one is deleted after its mocks) and mocks; the baryonified densities of the simulation directories are
+  reused (never rebaryonified), kappa_CMB is not recomputed.  Own manifests (`manifests_lpor_v2`), job names (`L2...`)
+  and heartbeat; see the header of the file for the launch commands.
+* `sbatch -p CORES64 --exclusive --mem=0 hypatia/smoke_test.sh SUITE RUN_DIR`: one simulation from the tarballs, the
+  three stages into a scratch directory (`SC_PRESCRIPTION`, default production); checks the staged inputs and SC
+  products first.
 
 Validation and prior studies (tests, end-to-end checks, prior tests, data preparation) are kept outside the repository.

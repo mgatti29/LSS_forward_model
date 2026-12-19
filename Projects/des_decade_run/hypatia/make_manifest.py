@@ -3,9 +3,11 @@ nbodykit_cosmology.txt, or the class_params of class_processed*.hdf5: the inputs
 LSS_forward_model.cosmology.read_sims_params), checked for inputs and for products of the previous production that
 the new stages refuse.
 
-usage: python make_manifest.py [--suites W X ...] [--base /share/lustre/mgatti/mocks] [--out manifests]
+usage: python make_manifest.py [--suites W X ...] [--base /share/lustre/mgatti/mocks] [--out manifests] [--include-done]
   -> OUT/classification.csv (all simulations) and OUT/<class>/runs<SUITE>.txt (ready simulations, one path per
      line; class = lcdm | wcdm | w0wacdm), simulations with finished mocks (mocks_done.json) left out.
+  --include-done (a regeneration in another output root, campaign_lpor_v2.conf): also the simulations whose mocks
+     are done or under way in this production (baryons_done.json: its delta_b is current, not legacy).
 A simulation is ready when its directory has control.par, z_values.txt, output.txt and a cosmology file
 (nbodykit_cosmology.txt or class_processed*.hdf5), both tarballs exist, and no legacy product is present
 (delta_b_1024_{b}.npy / sys_baryo_{b}.npy / halo_catalog.parquet / maps_Gower_* of the pre-fix production).
@@ -39,6 +41,8 @@ def main():
     ap.add_argument('--base', default='/share/lustre/mgatti/mocks')
     ap.add_argument('--tar-root', default='/share/gowerst/ucapwhi/GowerStreetExtendedSims')
     ap.add_argument('--out', type=Path, default=Path('manifests'))
+    ap.add_argument('--include-done', action='store_true',
+                    help='also list simulations with mocks done or baryonified by this production (regeneration)')
     args = ap.parse_args()
     rows, ready = [], {}
     for suite in args.suites:
@@ -61,6 +65,11 @@ def main():
                 legacy = [f for f in LEGACY if (d/f).exists()] + (['maps_Gower_*'] if glob.glob(f'{d}/maps_Gower_*') else [])
                 if (d/'mocks_done.json').exists():
                     row['status'] = 'done'
+                    if args.include_done:
+                        ready.setdefault((row['cls'], suite), []).append(str(d))
+                elif args.include_done and (d/'baryons_done.json').exists():
+                    row['status'] = 'in production'
+                    ready.setdefault((row['cls'], suite), []).append(str(d))
                 elif legacy:
                     row['status'] = 'legacy products: ' + ' '.join(legacy)
                 else:

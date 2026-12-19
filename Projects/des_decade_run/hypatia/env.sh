@@ -2,6 +2,9 @@
 LFM=${LFM:-/share/lustre/mgatti/LSS_forward_model}
 LSS_ENV=${LSS_ENV:-/share/lustre/mgatti/conda_envs/lss_py}
 export DES_DECADE_INPUTS=${DES_DECADE_INPUTS:-/share/lustre/mgatti/des_decade_run_inputs}
+# SC products of the production prescription lpor_v2 + DECADE C0.3 masks (config/large_inputs.json sc_products;
+# not read by the historical prescription)
+export DES_DECADE_SC_PRODUCTS=${DES_DECADE_SC_PRODUCTS:-/share/lustre/mgatti/des_decade_run_inputs/sc_noise_unified_v2_production}
 [[ -x "$LSS_ENV/bin/python" ]] || { echo "no python in LSS_ENV=$LSS_ENV" >&2; exit 1; }
 module purge 2>/dev/null || true
 export PATH="$LSS_ENV/bin:$PATH" PYTHONNOUSERSITE=1

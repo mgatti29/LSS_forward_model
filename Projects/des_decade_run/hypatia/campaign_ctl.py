@@ -19,9 +19,19 @@ One pass:
 A partial batch is submitted when its oldest simulation has waited more than PARTIAL_AFTER_H hours, or when nothing
 upstream can fill it.
 
-usage: campaign_ctl.py [--submit] [--quiet]     (default: dry run, prints the plan and the backlog)
+usage: campaign_ctl.py [--conf FILE] [--submit] [--quiet]    (default: dry run, prints the plan and the backlog)
+       campaign_ctl.py [--conf FILE] --get KEY                (prints one configuration value, for the job scripts)
 Run by hand, every 30 min, and by every job it submits at its end (CTL=1 in run_node.sh), under a lock.
-State: manifests/ctl_state.json; batch manifests: manifests/batches/<job name>.txt.  Python 3.6, standard library.
+State: MANIFESTS/ctl_state.json; batch manifests: MANIFESTS/batches/<job name>.txt.  Python 3.6, standard library.
+
+Several campaigns run side by side, one configuration each (--conf, env CAMPAIGN_CONF; default campaign.conf, the
+historical-SC campaign started before 2026-12-18): each has its own MANIFESTS directory (state, lock, batches), job-name
+prefix JOB_PREFIX (it only counts and claims its own jobs; prep jobs of every campaign count toward MAX_PREP_RUNNING,
+the filesystem limit), heartbeat job name HEARTBEAT, SC prescription SC_PRESCRIPTION (make_mocks.py
+--sc-prescription) and output location: the simulation directory, or OUT_ROOT/OUT_TAG/<suite>/<run> (make_mocks.py
+--out-root), where the stage markers are then looked for.  REQUIRE_SIM: files that must exist in the simulation
+directory before a simulation is taken (e.g. baryons_done.json: the regeneration reuses the baryonified density).
+Stages left out of STAGES_<class> are skipped (e.g. "prep mocks": no baryons stage).
 """
 import argparse, fcntl, json, os, re, subprocess, time
 from collections import OrderedDict
@@ -31,7 +41,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # ctl_validate -c 4) must not hand its CPU count and thread limits to the whole-node jobs it submits.
 CLEAN_ENV = {k: v for k, v in os.environ.items()
              if not k.startswith(('SLURM_', 'SBATCH_', 'SRUN_', 'OMP_', 'OPENBLAS_', 'MKL_', 'NUMEXPR_'))}
-MAN = os.path.join(HERE, 'manifests')
+MAN = os.path.join(HERE, 'manifests')             # set from the configuration (MANIFESTS) in main
 BATCH_DIR = os.path.join(MAN, 'batches')
 LFM = os.path.abspath(os.path.join(HERE, '..', '..', '..'))      # the checkout holding this script (run by the jobs)
 STAGES = ('prep', 'baryons', 'mocks')
@@ -39,14 +49,51 @@ LETTER = {'p': 'prep', 'b': 'baryons', 'm': 'mocks'}
 JOB_RE = re.compile(r'^(.+)_([pbm])_(.+)$')
 
 
-def conf():
-    c = {}
-    for line in open(os.path.join(HERE, 'campaign.conf')):
+DEFAULTS = {'MANIFESTS': 'manifests', 'JOB_PREFIX': '', 'HEARTBEAT': 'ctl_heartbeat', 'SC_PRESCRIPTION': 'historical',
+            'OUT_ROOT': '', 'OUT_TAG': '', 'REQUIRE_SIM': ''}
+
+
+def conf_path(name=None):
+    name = name or os.environ.get('CAMPAIGN_CONF') or 'campaign.conf'
+    return name if os.path.isabs(name) else os.path.join(HERE, name)
+
+
+def conf(name=None):
+    c = dict(DEFAULTS)
+    for line in open(conf_path(name)):
         line = line.split('#', 1)[0].strip()
         if '=' in line:
             k, v = line.split('=', 1)
             c[k.strip()] = v.strip().strip('"')
     return c
+
+
+def out_root(c):
+    """Output root of the campaign ('' = the simulation directories): OUT_ROOT/OUT_TAG."""
+    if not c['OUT_ROOT']:
+        return ''
+    return os.path.join(c['OUT_ROOT'], c['OUT_TAG']) if c['OUT_TAG'] else c['OUT_ROOT']
+
+
+def out_dir(sim, root):
+    """Directory holding the outputs and stage markers of SIM (make_mocks.py out_dir: ROOT/<suite>/<run>)."""
+    if not root:
+        return sim
+    real = os.path.realpath(sim)
+    return os.path.join(root, os.path.basename(os.path.dirname(real)), os.path.basename(real))
+
+
+def check_conf(c):
+    """A non-historical SC prescription never writes into the simulation directories (they hold historical
+    mocks), and the version tag names the prescription of the checkout's config/sc_priors.json."""
+    if c['SC_PRESCRIPTION'] != 'historical':
+        if not c['OUT_ROOT']:
+            raise SystemExit('SC_PRESCRIPTION=%s needs OUT_ROOT (the simulation directories hold historical mocks)'
+                             % c['SC_PRESCRIPTION'])
+        cfg = json.load(open(os.path.join(LFM, 'Projects', 'des_decade_run', 'config', 'sc_priors.json')))
+        if c['SC_PRESCRIPTION'] == 'production' and c['OUT_TAG'] and c['OUT_TAG'] != cfg.get('prescription'):
+            raise SystemExit('OUT_TAG %s is not the production prescription %s of %s' % (
+                c['OUT_TAG'], cfg.get('prescription'), LFM))
 
 
 def queue():
@@ -55,12 +102,19 @@ def queue():
     return [tuple(l.split('|')) for l in out.decode().splitlines() if l]
 
 
-def job_sims(name):
+def own_job(name, prefix, classes):
+    """Job of this campaign: name PREFIX<class>_<stage letter>_<rest>, class of CLASSES."""
+    m = JOB_RE.match(name)
+    return bool(m) and m.group(1).startswith(prefix) and m.group(1)[len(prefix):] in classes
+
+
+def job_sims(name, prefix=''):
     """(stage, [sims]) of a campaign job name (batch or legacy chunk), or None."""
     m = JOB_RE.match(name)
-    if not m:
+    if not m or not m.group(1).startswith(prefix):
         return None
     cls, letter, rest = m.groups()
+    cls = cls[len(prefix):]
     for f in (os.path.join(BATCH_DIR, name + '.txt'), os.path.join(MAN, cls, 'chunks', rest + '.txt')):
         if os.path.exists(f):
             return LETTER[letter], [l.strip() for l in open(f) if l.strip()]
@@ -71,8 +125,20 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--submit', action='store_true')
     ap.add_argument('--quiet', action='store_true')
+    ap.add_argument('--conf', help='campaign configuration (default: env CAMPAIGN_CONF, else campaign.conf)')
+    ap.add_argument('--get', metavar='KEY', help='print one configuration value and exit')
     a = ap.parse_args()
-    c = conf()
+    c = conf(a.conf)
+    if a.get:
+        print(out_root(c) if a.get == 'OUT_DIR_ROOT' else c.get(a.get, ''))
+        return
+    check_conf(c)
+    global MAN, BATCH_DIR
+    MAN = os.path.join(HERE, c['MANIFESTS'])
+    BATCH_DIR = os.path.join(MAN, 'batches')
+    prefix, root = c['JOB_PREFIX'], out_root(c)
+    od = lambda sim: out_dir(sim, root)
+    require = c['REQUIRE_SIM'].split()
     I = lambda k, d=0: int(c.get(k, d))
     os.makedirs(BATCH_DIR, exist_ok=True)
     if a.submit:   # the lock below is cluster-wide only on Lustre mounted with flock (compute nodes, not the login
@@ -114,17 +180,18 @@ def main():
         else:
             vsims = [l.strip() for f in sorted(os.listdir(gd)) if f.endswith('.txt')
                      for l in open(os.path.join(gd, f)) if l.strip()]
-            if (vsims and all(os.path.exists(os.path.join(s, 'mocks_done.json')) for s in vsims)
+            if (vsims and all(os.path.exists(os.path.join(od(s), 'mocks_done.json')) for s in vsims)
                     and not any(x[1] == 'ctl_validate' for x in q)):
                 jid = 'DRY'
                 if a.submit:
                     jid = subprocess.check_output(['sbatch', '--parsable', '--export=ALL,HERE=' + HERE, 'validate_nonlcdm.sh'],
                                                   cwd=HERE, universal_newlines=True).strip()
                 gate_notes.append('ctl_validate: checking %d validation simulations of %s (%s)' % (len(vsims), gate, jid))
+    q_all, q = q, [x for x in q if own_job(x[1], prefix, classes)]     # this campaign's jobs
     claimed = {s: set() for s in STAGES}
     active = {}
     for jid, name, st, reason, part in q:
-        js = job_sims(name)
+        js = job_sims(name, prefix)
         if js:
             active[name] = js
             claimed[js[0]].update(js[1])
@@ -133,7 +200,7 @@ def main():
         key = sim + '|' + allowed[-1]
         if key in final:
             return set(allowed)
-        d = {s for s in STAGES if os.path.exists(os.path.join(sim, s + '_done.json'))}
+        d = {s for s in STAGES if os.path.exists(os.path.join(od(sim), s + '_done.json'))}
         if allowed[-1] in d:
             final.add(key)
         return d
@@ -143,13 +210,15 @@ def main():
     for n in gone:
         stage, sims = seen_jobs[n]
         for s in sims:
-            if not os.path.exists(os.path.join(s, stage + '_done.json')):
+            if not os.path.exists(os.path.join(od(s), stage + '_done.json')):
                 attempts[s + '|' + stage] = attempts.get(s + '|' + stage, 0) + 1
 
     # ---- state of every simulation of the enabled classes
     ready = {s: [] for s in STAGES}            # (class, suite, sim, waiting since)
     counts = OrderedDict((k, 0) for k in ('fresh', 'prepping', 'prepared', 'baryonifying', 'baryonified', 'mocking',
                                           'done', 'held', 'attention'))
+    if require:
+        counts['waiting'] = 0                  # REQUIRE_SIM files not yet in the simulation directory
     attention, catalogs, prepared_backlog, baryonified_backlog = [], 0, 0, 0
     fresh_left = {}
     for cls in enabled:
@@ -166,6 +235,9 @@ def main():
                 if allowed[-1] in d:
                     counts['done' if allowed[-1] == 'mocks' else 'held'] += 1; continue
                 nxt = next(s for s in allowed if s not in d)
+                if require and not d and sim not in claimed[nxt] and not all(
+                        os.path.exists(os.path.join(sim, f)) for f in require):
+                    counts['waiting'] += 1; continue
                 if sim in claimed[nxt]:
                     counts[{'prep': 'prepping', 'baryons': 'baryonifying', 'mocks': 'mocking'}[nxt]] += 1
                     if nxt == 'prep':
@@ -181,11 +253,13 @@ def main():
                     attention.append('%s: %s failed %d times' % (sim, nxt, attempts[sim + '|' + nxt])); continue
                 if nxt == 'prep':
                     counts['fresh'] += 1; fresh_left[cls] += 1
-                    since = now
+                    # REQUIRE_SIM: waiting since the required files appeared (a partial prep batch then goes after
+                    # PARTIAL_AFTER_H); otherwise prep is submitted in full batches only
+                    since = max(os.path.getmtime(os.path.join(sim, f)) for f in require) if require else now
                 else:
-                    prev = STAGES[STAGES.index(nxt) - 1]
+                    prev = allowed[allowed.index(nxt) - 1]     # previous stage of this class (some may be skipped)
                     try:
-                        since = os.path.getmtime(os.path.join(sim, prev + '_done.json'))
+                        since = os.path.getmtime(os.path.join(od(sim), prev + '_done.json'))
                     except OSError:
                         since = now
                     counts['prepared' if nxt == 'baryons' else 'baryonified'] += 1
@@ -198,7 +272,9 @@ def main():
     st_fs = os.statvfs('/share/lustre')
     tb = st_fs.f_bavail * st_fs.f_frsize / 1e12
     pending = lambda tag: sum(1 for jid, n, st, r, p in q if st == 'PENDING' and tag in n)
-    later_jobs = sum(1 for jid, n, st, r, p in q if JOB_RE.match(n) and JOB_RE.match(n).group(1) in enabled[1:])
+    upstream = lambda cls, stage: (lambda al: al[al.index(stage) - 1] if stage in al and al.index(stage) else None)(
+        c.get('STAGES_' + cls, 'prep baryons mocks').split())
+    later_jobs = sum(1 for jid, n, st, r, p in q if JOB_RE.match(n) and JOB_RE.match(n).group(1)[len(prefix):] in enabled[1:])
     plan = []
 
     def take(stage, size, partial_h, cls_ok=lambda k: True):
@@ -210,10 +286,10 @@ def main():
         group = [x for x in pool if x[0] == cls and x[1] == suite][:size]
         if len(group) < size and now - min(x[3] for x in group) < 3600 * partial_h:
             # not a full batch yet: wait, unless nothing upstream can fill it
-            if stage == 'prep':
+            if stage == 'prep' and not require:
                 return None
-            up = STAGES[STAGES.index(stage) - 1]
-            if any(x[0] == cls and x[1] == suite for x in ready[up]) or claimed[up]:
+            up = upstream(cls, stage)
+            if up is None or any(x[0] == cls and x[1] == suite for x in ready[up]) or claimed[up]:
                 return None
         for x in group:
             ready[stage].remove(x)
@@ -222,10 +298,11 @@ def main():
     def submit(stage, tag, parts, cls, suite, sims, tlimit, hold=False, nodes='', stage_nice=None):
         nonlocal counter
         counter += 1
-        name = '%s_%s_%s%05d' % (cls, stage[0], tag, counter)
+        name = '%s%s_%s_%s%05d' % (prefix, cls, stage[0], tag, counter)
         nice = I('NICE_' + cls) + (I('NICE_' + stage) if stage_nice is None else stage_nice)
         cmd = ['sbatch', '--parsable', '-p', parts, '--exclusive', '--mem=0', '-t', tlimit, '--nice=%d' % nice,
-               '-J', name, '--export=ALL,STAGE=%s,CLASS=%s,CTL=1,LFM=%s' % (stage, cls, LFM)]
+               '-J', name, '--export=ALL,STAGE=%s,CLASS=%s,CTL=1,LFM=%s,CAMPAIGN_CONF=%s,SC_PRESCRIPTION=%s,OUT_ROOT=%s'
+               % (stage, cls, LFM, conf_path(a.conf), c['SC_PRESCRIPTION'], root)]
         if nodes:
             cmd += ['-w', nodes]                    # a pool pinned to a node (EXCLUDE does not apply)
         elif c.get('EXCLUDE'):
@@ -283,7 +360,8 @@ def main():
         if (prepared_backlog + size > I('PREPARED_TARGET', 48) or catalogs + size > I('CAP_SIMS', 400)
                 or tb < float(c.get('MIN_FREE_TB', 30))):
             break
-        got = take('prep', size, 0, lambda k: first_fresh(k) and later_ok(k))
+        got = take('prep', size, float(c.get('PARTIAL_AFTER_H', 2)) if require else 0,
+                   lambda k: first_fresh(k) and later_ok(k))
         if not got:
             break
         submit('prep', 'P', c['PREP_PARTS'], got[0], got[1], got[2], c.get('PREP_TIME', '10:00:00'),
@@ -291,14 +369,16 @@ def main():
         prepared_backlog += len(got[2]); catalogs += len(got[2])
         later_jobs += got[0] != enabled[0]
 
-    # ---- release held prep jobs, MAX_PREP_RUNNING at a time (prep is filesystem-bound)
+    # ---- release held prep jobs, MAX_PREP_RUNNING at a time (prep is filesystem-bound: the running prep jobs of
+    # every campaign count; only this campaign's held ones are released)
     if c.get('MAX_PREP_RUNNING'):
-        q2 = queue() if a.submit else q
+        q2 = queue() if a.submit else q_all
         preps = [(jid, n, st, r) for jid, n, st, r, p in q2 if JOB_RE.match(n) and JOB_RE.match(n).group(2) == 'p']
         live = sum(1 for jid, n, st, r in preps if st in ('RUNNING', 'CONFIGURING')
                    or (st == 'PENDING' and r not in ('JobHeldUser', 'Dependency')))
-        held = sorted((classes.index(JOB_RE.match(n).group(1)) if JOB_RE.match(n).group(1) in classes else 99,
-                       int(jid), n) for jid, n, st, r in preps if st == 'PENDING' and r == 'JobHeldUser')
+        held = sorted((classes.index(JOB_RE.match(n).group(1)[len(prefix):]),
+                       int(jid), n) for jid, n, st, r in preps if st == 'PENDING' and r == 'JobHeldUser'
+                      and own_job(n, prefix, classes))
         for _, jid, n in held[:max(0, I('MAX_PREP_RUNNING') - live)]:
             if a.submit:
                 subprocess.call(['scontrol', 'release', str(jid)])
@@ -312,8 +392,9 @@ def main():
         state = {'auto_enabled': state.get('auto_enabled'), 'final': sorted(final), 'attempts': attempts, 'jobs': seen_jobs, 'counter': counter,
                  'updated': time.strftime('%F %T'), 'counts': counts, 'catalogs': catalogs}
         json.dump(state, open(state_f + '.tmp', 'w')); os.replace(state_f + '.tmp', state_f)
-    report = ['%s  %s  enabled %s; halo lightcones %d of %d; Lustre free %.0f TB'
-              % (time.strftime('%F %T'), 'SUBMIT' if a.submit else 'DRY RUN', ' '.join(enabled), catalogs,
+    report = ['%s  %s  %senabled %s; halo lightcones %d of %d; Lustre free %.0f TB'
+              % (time.strftime('%F %T'), 'SUBMIT' if a.submit else 'DRY RUN',
+                 '' if not root else 'SC %s -> %s; ' % (c['SC_PRESCRIPTION'], root), ' '.join(enabled), catalogs,
                  I('CAP_SIMS', 400), tb),
               '  ' + '  '.join('%s %d' % kv for kv in counts.items())]
     plan = gate_notes + plan
