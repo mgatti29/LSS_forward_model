@@ -63,6 +63,20 @@ def nuisance_for(sample, **kw):
     return n
 
 
+def halo_numerator(mk, sample, nuis, ia, si, sp, cb, density, ngal, rot):
+    """Halo-IA numerator of one sample: population_for + make_halo_IA_numerator (per-simulation driver of main), or
+    halo_target + halo_numerators (staged driver of opt/batched-pipeline: make_halo_IA_numerators, equal to the former
+    bit for bit, tests/test_batched_pipeline.py; double precision unless --float32 numerators)."""
+    from LSS_forward_model.halo_ia import make_halo_IA_numerator
+    if hasattr(mk, 'population_for'):
+        pop = mk.population_for(sample, nuis, ia, si, sp, cb, HALO_CAT, rot)
+        return make_halo_IA_numerator(pop, mk.ia_block(ia), density, ngal, mk.NSIDE,
+                                      bin_counts=sample.bin_counts, seed=nuis['bin_seed'])
+    key = (0, rot, sample.name)
+    target = mk.halo_target(sample, nuis, mk.shells_for(sample, nuis, si), ia, rot)
+    return mk.halo_numerators([key], [target], HALO_CAT, sp, cb, si)[key]
+
+
 def produce(a):
     repo = Path(a.repo).resolve()
     sys.path.insert(0, str(repo))
@@ -72,6 +86,8 @@ def produce(a):
     from LSS_forward_model.halo_ia import make_halo_IA_numerator
     new_api = hasattr(mk, 'SC_CONFIGS')
     mk.NPROC = int(os.environ.get('REG_NPROC', 8))      # forked pools of the halo population (memory)
+    if hasattr(mk, 'SAVE_EXTRA'):                        # staged driver: keep g1/g2_map and e1n/e2n as main does
+        mk.SAVE_EXTRA = {'noiseless', 'noise'}
     out = Path(a.out)/a.label
     out.mkdir(parents=True, exist_ok=True)
     S = a.sample
@@ -116,10 +132,7 @@ def produce(a):
         halo = None
         if model == 'halo':
             wait_halo_cat()
-            pop = mk.population_for(sample, NU, HALO, si, sp, cb, HALO_CAT, rot)
-            halo = make_halo_IA_numerator(pop, mk.ia_block(HALO), density, ngal, mk.NSIDE,
-                                          bin_counts=sample.bin_counts, seed=NU['bin_seed'])
-            del pop
+            halo = halo_numerator(mk, sample, NU, HALO, si, sp, cb, density, ngal, rot)
         t1 = time.time()
         kw = {} if not new_api else {'sc_noise_norm': norm}
         mock, frac = mk.make_mock(sample, model, NLA if model == 'nla' else HALO, halo, sp, NU, zeff, ngal, cb,
@@ -148,6 +161,8 @@ def scan(a):
     S, out = a.sample, Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     mk.NPROC = int(os.environ.get('REG_NPROC', 8))
+    if hasattr(mk, 'SAVE_EXTRA'):                        # staged driver: keep g1/g2_map and e1n/e2n as main does
+        mk.SAVE_EXTRA = {'noiseless', 'noise'}
     mk.SC_CFG = json.loads((mk.CONFIG/mk.SC_CONFIGS['production']).read_text())
     norm = mk.SC_CFG['sc_noise_norm']
     sample = mk.Sample(S, fd_mask=mk.footprint_cut.mask_paths().get(S))
@@ -188,10 +203,13 @@ def scan(a):
         if model == 'halo':
             key = (ia['f_c'], ia['f_sat'])
             wait_halo_cat()
-            if key not in pops:
-                pops[key] = mk.population_for(sample, nuis, ia, si, sp, cb, HALO_CAT, 0)
-            halo = make_halo_IA_numerator(pops[key], mk.ia_block(ia), density, ngal, mk.NSIDE,
-                                          bin_counts=sample.bin_counts, seed=nuis['bin_seed'])
+            if not hasattr(mk, 'population_for'):        # staged driver: no separate population step
+                halo = halo_numerator(mk, sample, nuis, ia, si, sp, cb, density, ngal, 0)
+            else:
+                if key not in pops:
+                    pops[key] = mk.population_for(sample, nuis, ia, si, sp, cb, HALO_CAT, 0)
+                halo = make_halo_IA_numerator(pops[key], mk.ia_block(ia), density, ngal, mk.NSIDE,
+                                              bin_counts=sample.bin_counts, seed=nuis['bin_seed'])
         mock, frac = mk.make_mock(sample, model, ia, halo, sp, nuis, zeff, ngal, cb, fields, 0, sc_noise_norm=norm)
         maps = captured.pop('maps')
         r = {'bias_sc': np.round(nuis['bias_sc'], 3).tolist(), 'ia': ia, 'time_s': round(time.time() - t0, 1),
