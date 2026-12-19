@@ -257,6 +257,7 @@ def compare(a):
                     for k in ('g1_map', 'g2_map'):
                         d[f'{k}_equal'] = bool(np.array_equal(x[t][k], y[t][k]))
                         d[f'{k}_maxrel'] = float(np.max(np.abs(x[t][k] - y[t][k]))/np.std(x[t][k]))
+                        d[f'{k}_frac_differing'] = float(np.mean(x[t][k] != y[t][k]))
                     va, vb = np.var(x[t]['e1n']) + np.var(x[t]['e2n']), np.var(y[t]['e1n']) + np.var(y[t]['e2n'])
                     d['noise_var_ratio_b_over_a'] = float(vb/va)
                     d['noise_corr'] = float(np.corrcoef(x[t]['e1n'], y[t]['e1n'])[0, 1])
@@ -265,7 +266,11 @@ def compare(a):
                 d['finite_b'] = bool(all(np.all(np.isfinite(y[t][k])) for k in ('e1', 'e2', 'g1_map', 'g2_map')))
                 r[t] = d
                 if S in ('DESY6', 'BFD'):
-                    ok &= d['idx_equal'] and d['finite_b'] and d['g1_map_equal'] and d['g2_map_equal']
+                    # NLA: identical true shear; halo IA: the local cap depends on the (SC-modulated) noise variance,
+                    # so the capped IA term may differ in the few pixels where the cap binds
+                    lim = 0.0 if '_nla_' in fa.name else 0.02
+                    ok &= d['idx_equal'] and d['finite_b'] and d['g1_map_frac_differing'] <= lim and \
+                        d['g2_map_frac_differing'] <= lim
                 else:
                     ok &= d['finite_b'] and (d['idx_equal'] or d['b_subset_of_a'])
             r['params_b'] = {k: y['sims_parameters'].get(k) for k in ('sc_prescription', 'sc_noise_norm', 'bias_sc_prior',

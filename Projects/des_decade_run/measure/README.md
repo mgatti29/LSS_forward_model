@@ -299,8 +299,10 @@ next to the outputs and never deletes anything.  Delete transferred mocks only f
    measurement itself is unchanged: the cut is carried by the stored pixels (`idx_`) on the CPU and GPU (dST mask =
    intersection of the stored pixels; i3PCF: removed pixels of the fixed pair geometry get weight 0), and the
    mean-shear weights of a kept pixel are unchanged (config/weights/v1 is used as it is). The frozen PDF
-   normalisations and extrema edges (`config/reference/v1`) were built on the uncut footprint; see
-   `tests/pilot_lpor_v2.md` for the size of the footprint change on them. Tests: `tests/validate_decade_fd_mask.py`
+   normalisations and extrema edges (`config/reference/v1`) were built on the uncut footprint and are kept: on the
+   observed NGC/SGC maps the cut changes the in-range peak counts like the area (NGC 0.985 vs area 0.987, SGC 0.971
+   vs 0.972) and the in-range PDF mass by < 0.3% (pilot of 2026-12-18); a rebuild with the v1 recipe on the cut
+   footprint (16 runsX simulations, CESGA/Hypatia) is pending. Tests: `tests/validate_decade_fd_mask.py`
    (data cut = uncut map on the kept pixels; mock pixels at rotation 0 = cut data pixels; no removed pixel at rotation
    2), `tests/check_mask_consistency.py` (CPU and GPU input masks of data and mocks, hashes).
 3. `tests/validate_data.py`: historical data vectors (`tests/config_historical_data.json`), sign (kappa_E x
