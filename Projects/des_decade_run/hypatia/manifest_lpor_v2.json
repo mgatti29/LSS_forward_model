@@ -1,0 +1,159 @@
+{
+ "_doc": "Versioned manifest of everything the lpor_v2 LCDM regeneration needs on Hypatia, and its verifier.",
+ "version": "lpor_v2",
+ "built": "2026-12-19 01:52:24 PST",
+ "code": {
+  "repository": "git@github.com:mgatti29/LSS_forward_model.git",
+  "branch": "sc-lpor-batched",
+  "commit_at_build": "510b424ed0eb2da69ece3876b6d93fa170151158",
+  "worktree_clean": false
+ },
+ "sc_products": {
+  "env": "DES_DECADE_SC_PRODUCTS",
+  "source_dir": "/global/cfs/cdirs/m5099/des_decade_run_outputs/sc_noise_unified/v2/production",
+  "hypatia_dir": "/share/lustre/mgatti/des_decade_run_inputs/sc_noise_unified_v2_production",
+  "files": {
+   "decade_fd03_mask_NGC.npz": {
+    "size": 140230,
+    "sha256": "744599dfb9ce3d4b6689f71494f48a5c5e8057b8dc823cfa82d1afcf8f309d10"
+   },
+   "decade_fd03_mask_SGC.npz": {
+    "size": 160574,
+    "sha256": "b3db91718b111bde04eb21f89f42eb3a456e54e245e2eff19a0eab8b56abfb7c"
+   },
+   "sc_removal_BFD.npz": {
+    "size": 96202330,
+    "sha256": "880a2f3058af5d4512cdf22f66f36aa1a02d77cfc8e879a0067fc615b0e465fe"
+   },
+   "sc_removal_DESY6.npz": {
+    "size": 93871354,
+    "sha256": "353865efeadee89f44e6e6f8766570beba9e35f178403bacf264ceaca57e6126"
+   },
+   "sc_removal_NGC_fd03.npz": {
+    "size": 122498140,
+    "sha256": "622d574ea15e7de5de307b897d1e0e836223719812a7f64555dccac0523266df"
+   },
+   "sc_removal_SGC_fd03.npz": {
+    "size": 77742900,
+    "sha256": "baa932d4b525ca36a0dcbf2a95615e0c408f398ed54b1918e435725b51036227"
+   }
+  }
+ },
+ "config": {
+  "config/sc_priors.json": {
+   "size": 3113,
+   "sha256": "04cd987036ffcc62593539150ecc2b4084b32c336d514dbc040a91cdb81ecb6c"
+  },
+  "config/sc_priors_historical.json": {
+   "size": 1165,
+   "sha256": "4c2aed3c30adaea9ecb4f1c27a0f8d81fba9d9e8fb27dbd99e7244d8890c5e80"
+  },
+  "config/decade_fd_mask.json": {
+   "size": 1418,
+   "sha256": "f1c3075d8c2c4f7bbbced7bf0aa2547b1b6361d26fd0c4556b7bc773d517c704"
+  },
+  "config/large_inputs.json": {
+   "size": 4022,
+   "sha256": "18577e6e69d879399690edfa86d61f1a88ec3649c3474a6b73aa89f4d58a8c09"
+  },
+  "config/samples.json": {
+   "size": 3532,
+   "sha256": "110936ae0e3404e648108a1adac41f50cb00ceab5fe9c463b0bef8f8c2483427"
+  },
+  "config/ia_priors.json": {
+   "size": 5077,
+   "sha256": "568c0ae162d604505e9b62cf5193f2f9ad51c7c4294c88fd4a232325c5a48e79"
+  },
+  "make_mocks.py": {
+   "size": 73085,
+   "sha256": "0b4635c8c5d7961a464df025d2960c66a488b8cff24e08dd0a32ce84056473ba"
+  },
+  "footprint_cut.py": {
+   "size": 5100,
+   "sha256": "5612d1009f9f9aa3726e9214667c13f3ca0d390c3523a95fedcb322cb93c46fa"
+  },
+  "hypatia/campaign_lpor_v2.conf": {
+   "size": 4011,
+   "sha256": "cc83b08059fd90ba96a729340d7cacff8b1cdbcb84f7c438a3812666d74a8f5e"
+  },
+  "hypatia/env.sh": {
+   "size": 1091,
+   "sha256": "4f7825f0f5eb0fbfa8a1fbfa11bab88cc4f6fb7c43f160499cd2095ff996066a"
+  },
+  "hypatia/node_settings.sh": {
+   "size": 2163,
+   "sha256": "c91d5ec27d7a4b6ff60540eb6a06a053f537cccc006a4d49aa580cfa4d8e0793"
+  }
+ },
+ "measurement": {
+  "measure/config/measure.json": {
+   "size": 8156,
+   "sha256": "8624b8b40cbef424a2192d35b672859df1566d34d2376ad4a63c9335da2513f0"
+  },
+  "measure/config/i3pcf_pairs.sha256": {
+   "size": 1244,
+   "sha256": "a48e85ce4ec630bf80e63bdb236439413f16db9c3f1aabe2644a201df79aa8d6"
+  },
+  "measure/config/i3pcf_pairs.size": {
+   "size": 473,
+   "sha256": "724f2b003a2fe27c99ca32337738a955e9eab4b593186fd298380e25641abdbe"
+  },
+  "measure/config/reference/v1/DESY6_pdf_norm.npz": {
+   "size": 54524,
+   "sha256": "b097d4a17e84372c056af68cc8c315b3d9ef1f8c22f9d7cf6265fe9090168278"
+  },
+  "measure/config/reference/v1/DESY6_extrema_edges.npz": {
+   "size": 78884,
+   "sha256": "fc051d5f1a5edb911497e625b9ddd2d4ca1dcd96aa7bd4274df20e8f990cc190"
+  },
+  "measure/config/reference/v1/BFD_pdf_norm.npz": {
+   "size": 54524,
+   "sha256": "322c18ba429f0313638438df59c7df9aea2ba5eabc5494e6e9f1e864a3bf2acb"
+  },
+  "measure/config/reference/v1/BFD_extrema_edges.npz": {
+   "size": 78884,
+   "sha256": "6441a33ccc40f799108050fad209916d30964f8a60bd7e973def7238eb2f2793"
+  },
+  "measure/config/reference/v1/NGC_pdf_norm.npz": {
+   "size": 54524,
+   "sha256": "4fbc91eb36989b8efd805d2c01a1c2b6df18d7cfd8a3cd4c0d930dd839d15626"
+  },
+  "measure/config/reference/v1/NGC_extrema_edges.npz": {
+   "size": 78884,
+   "sha256": "38eda83d7b5272b9c93adeb784f17fef2a6d93b87c47d544546fa1a272aabcd6"
+  },
+  "measure/config/reference/v1/SGC_pdf_norm.npz": {
+   "size": 54524,
+   "sha256": "763654b15a95b420f49b3988fe4cd38da7ec7af6bd827a3dc91d694df1c07cc8"
+  },
+  "measure/config/reference/v1/SGC_extrema_edges.npz": {
+   "size": 78884,
+   "sha256": "49c04a087c0cc54cca4d658ad9260de9e2aa990ffbe84bad4b695d5f3a6df1a8"
+  },
+  "measure/config/reference/v1/provenance.json": {
+   "size": 159703,
+   "sha256": "f5e18c97f495ba08c1fc4825e8762607e8c56a010bb32650547148ad092f4534"
+  },
+  "measure/config/weights/v1/pixel_weights_DESY6.npz": {
+   "size": 20811428,
+   "sha256": "92f51a3b6ac44b16e3fd30722cb577d7c7fceb7d94a721caa457ced13b056cbc"
+  },
+  "measure/config/weights/v1/pixel_weights_NGC.npz": {
+   "size": 27869932,
+   "sha256": "4a404e723e84ea838f4e86da206abb68baccecba51bb49cdbb2ac3c0d09c036b"
+  },
+  "measure/config/weights/v1/pixel_weights_SGC.npz": {
+   "size": 18127269,
+   "sha256": "f319184e0d4fb47cd3d3a76588293cade14129317e0e8cbdae44b9e44ea1eea7"
+  },
+  "measure/config/weights/v1/provenance.json": {
+   "size": 2201,
+   "sha256": "4d69d5faa6188a638947bc558f33e5a7815b3bb5932dd945c44cb3ad1eef4152"
+  }
+ },
+ "i3pcf_pairs": {
+  "checksums": "measure/config/i3pcf_pairs.sha256",
+  "master_copy_nersc": "/global/cfs/cdirs/des/mgatti/i3pcf_pairs/pixpoint_8.1.0_planB",
+  "verify": "measure/slurm/verify_i3pcf_pairs.sh --full <dir>"
+ }
+}
