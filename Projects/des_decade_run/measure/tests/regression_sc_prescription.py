@@ -176,6 +176,8 @@ def scan(a):
         ias[f'halo_ac0.5_etac-5_As{As:+.2f}_fc{fc}'] = ('halo', dict(f_c=fc, f_sat=0.8, A_c=0.5/fc, eta_c=-5.0,
                                                                    A_s=As, eta_s=es))
     cases = [('b_fid', 'nla_fid')] + [(b, i) for b in ('b_low', 'b_high') for i in ias if i != 'nla_fid']
+    if a.cases:                                  # subset (the fiducial case stays first: reference of noise_var_rel_fid)
+        cases = cases[:1] + [c for c in cases[1:] if f'{c[0]}|{c[1]}' in a.cases]
     res, ref_var, pops = {}, None, {}
     for bk, ik in cases:
         nuis = nuisance_for(sample, bias_sc=np.asarray(biases[bk], float))
@@ -217,8 +219,9 @@ def scan(a):
         print(S, bk, ik, json.dumps(r['bins'], default=float), flush=True)
         del mock, maps, halo
     res['passed'] = bool(all(b['finite'] for r in res.values() for b in r['bins'].values()))
-    (out/f'scan_{S}.json').write_text(json.dumps(res, indent=1, default=float) + '\n')
-    print('PASSED' if res['passed'] else 'FAILED', out/f'scan_{S}.json')
+    name = f'scan_{S}{a.tag}.json'
+    (out/name).write_text(json.dumps(res, indent=1, default=float) + '\n')
+    print('PASSED' if res['passed'] else 'FAILED', out/name)
 
 
 def same(x, y):
@@ -300,6 +303,8 @@ def main():
     q.add_argument('out')
     q.add_argument('sample', choices=['DESY6', 'BFD', 'NGC', 'SGC'])
     q.add_argument('--repo', required=True)
+    q.add_argument('--cases', nargs='+', help="subset of the corner cases, e.g. 'b_low|nla_A+2_eta+2'")
+    q.add_argument('--tag', default='', help='suffix of the output file scan_<S><tag>.json')
     c = sub.add_parser('compare')
     c.add_argument('a')
     c.add_argument('b')
