@@ -12,7 +12,7 @@
 # usage: sbatch ctl_heartbeat.sh        (from Projects/des_decade_run/hypatia)
 #        sbatch -J HEARTBEAT --export=ALL,CAMPAIGN_CONF=campaign_lpor_v2.conf ctl_heartbeat.sh
 #SBATCH -J ctl_heartbeat
-#SBATCH -p CORES40,RCIF,CORES64,SMP
+#SBATCH -p CORES40,RCIF,CORES64
 #SBATCH -n 1
 #SBATCH -c 1
 #SBATCH --mem=2G
@@ -23,15 +23,21 @@
 set -u
 HERE=${HERE:-/share/lustre/mgatti/lfm_opt/Projects/des_decade_run/hypatia}
 cd "$HERE"
-EVERY=${CTL_EVERY:-1800}
 CAMPAIGN_CONF=${CAMPAIGN_CONF:-campaign.conf}
+# Read CTL_EVERY from environment, then from config, then default 600
+if [[ -z "${CTL_EVERY:-}" ]]; then
+    _conf_every=$(/usr/bin/python3 campaign_ctl.py --conf "$CAMPAIGN_CONF" --get CTL_EVERY 2>/dev/null || true)
+    EVERY=${_conf_every:-600}
+else
+    EVERY=$CTL_EVERY
+fi
 name=$(basename "$CAMPAIGN_CONF" .conf); name=${name#campaign}      # campaign.conf -> logs/ctl.log
 ctl_log=logs/ctl${name}.log
 man=$(/usr/bin/python3 campaign_ctl.py --conf "$CAMPAIGN_CONF" --get MANIFESTS)
 hb=$(/usr/bin/python3 campaign_ctl.py --conf "$CAMPAIGN_CONF" --get HEARTBEAT)
 [[ -e $man/STOP_HEARTBEAT ]] && { echo "$(date '+%F %T') STOP_HEARTBEAT present, not running"; exit 0; }
 if [[ -z $(squeue -h -u "$USER" -n "$hb" -t PENDING -o %i) ]]; then
-    sbatch --parsable -J "$hb" -o "logs/$hb.out" --begin=now+"$EVERY" --export=ALL,HERE="$HERE",CAMPAIGN_CONF="$CAMPAIGN_CONF" \
+    sbatch --parsable -J "$hb" -p CORES40,RCIF,CORES64 -o "logs/$hb.out" --begin=now+"$EVERY" --export=ALL,HERE="$HERE",CAMPAIGN_CONF="$CAMPAIGN_CONF" \
         ctl_heartbeat.sh | sed "s/^/$(date '+%F %T') next heartbeat: /"
 fi
 timeout 1500 /usr/bin/python3 campaign_ctl.py --conf "$CAMPAIGN_CONF" --submit --quiet >> "$ctl_log" 2>&1 \
