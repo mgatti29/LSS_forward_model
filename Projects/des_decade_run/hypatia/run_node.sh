@@ -59,9 +59,13 @@ echo "job ${SLURM_JOB_ID:-local} on $(hostname) ($PART): $(wc -l < "$manifest") 
 echo "package $(git -C "$LFM" rev-parse HEAD) ($(git -C "$LFM" rev-parse --abbrev-ref HEAD))"
 log=$(mktemp -p "${TMPDIR:-/tmp}" run_node.XXXX.log)
 start=$(date +%s)
+FOF_CONCURRENCY=${FOF_CONCURRENCY:-0}
+_fof_conc=""
+(( FOF_CONCURRENCY > 0 )) && _fof_conc="--fof-concurrency $FOF_CONCURRENCY"
 setsid "$PY" -u "$LFM/Projects/des_decade_run/make_mocks.py" --manifest "$manifest" --workers "$WORKERS" --nproc "$NPROC" \
     --mock-procs "$MOCK_PROCS" --stage "$STAGE" --models $MODELS --tar-root "$TAR_ROOT" --cleanup \
     --float32 $FLOAT32 --save-extra ${SAVE_EXTRA:-} --sc-prescription "$SC_PRESCRIPTION" ${OUT_ROOT:+--out-root "$OUT_ROOT"} \
+    ${_fof_conc:-} \
     > >(tee "$log") 2>&1 &
 pid=$!                              # session leader: kill -- -$pid reaches the forked workers and their pools
 while kill -0 $pid 2>/dev/null; do

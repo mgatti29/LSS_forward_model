@@ -300,9 +300,13 @@ def main():
         counter += 1
         name = '%s%s_%s_%s%05d' % (prefix, cls, stage[0], tag, counter)
         nice = I('NICE_' + cls) + (I('NICE_' + stage) if stage_nice is None else stage_nice)
+        exports = 'ALL,STAGE=%s,CLASS=%s,CTL=1,LFM=%s,CAMPAIGN_CONF=%s,SC_PRESCRIPTION=%s,OUT_ROOT=%s' % (
+            stage, cls, LFM, conf_path(a.conf), c['SC_PRESCRIPTION'], root)
+        fof_c = c.get('FOF_CONCURRENCY', '')
+        if fof_c and int(fof_c) > 0:
+            exports += ',FOF_CONCURRENCY=%s' % fof_c
         cmd = ['sbatch', '--parsable', '-p', parts, '--exclusive', '--mem=0', '-t', tlimit, '--nice=%d' % nice,
-               '-J', name, '--export=ALL,STAGE=%s,CLASS=%s,CTL=1,LFM=%s,CAMPAIGN_CONF=%s,SC_PRESCRIPTION=%s,OUT_ROOT=%s'
-               % (stage, cls, LFM, conf_path(a.conf), c['SC_PRESCRIPTION'], root)]
+               '-J', name, '--export=' + exports]
         if nodes:
             cmd += ['-w', nodes]                    # a pool pinned to a node (EXCLUDE does not apply)
         elif c.get('EXCLUDE'):

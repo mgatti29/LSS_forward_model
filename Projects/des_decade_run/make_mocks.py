@@ -719,9 +719,18 @@ def prepare(sim, out, args, sims_parameters, shells_info, timings):
     if not has_parquet and not all((sim/'fof'/n).exists() for n in names):
         if args.fof_tar is None:
             raise FileNotFoundError('no FoF catalogues: pass --fof-tar or --tar-root')
-        log('extracting FoF from', args.fof_tar)
-        fof_job = extract_members(args.fof_tar, names, sim/'fof')
-    extracted = fof_job.wait() if fof_job else []
+        fof_sem = getattr(args, '_fof_sem', None)
+        if fof_sem is not None:
+            fof_sem.acquire()
+        try:
+            log('extracting FoF from', args.fof_tar)
+            fof_job = extract_members(args.fof_tar, names, sim/'fof')
+            extracted = fof_job.wait() if fof_job else []
+        finally:
+            if fof_sem is not None:
+                fof_sem.release()
+    else:
+        extracted = fof_job.wait() if fof_job else []
     timings['extract_fof'] = time.time() - t0
     t1 = time.time()
     log('building the IA halo lightcone', halo_catalog)
@@ -1140,6 +1149,8 @@ def main():
                     help='allow delta_b_1024_{b}.npy baryonified from a pre-fix halo lightcone (recorded in outputs)')
     ap.add_argument('--cleanup', action='store_true',
                     help='delete extracted FoF / lightcone files after use and the IA halo lightcone after the mocks')
+    ap.add_argument('--fof-concurrency', type=int, default=0,
+                    help='max concurrent FoF extractions per node (0 = unlimited, i.e. all workers extract in parallel)')
     ap.add_argument('--mock-procs', type=int, default=1,
                     help='forked processes for the mock makers of one (draw, rotation): NLA and halo mocks run '
                          'concurrently, results identical to 1 (default 1 = serial)')
@@ -1188,6 +1199,12 @@ def main():
     NPROC = args.nproc or max(1, NPROC//args.workers)
     log(f'{len(sims)} simulations, stage {args.stage}, {args.workers} workers x {NPROC} processes')
     check_allocation(requested_workers, NPROC)
+    if args.fof_concurrency > 0 and args.workers > 1:
+        ctx = multiprocessing.get_context('fork')
+        args._fof_sem = ctx.Semaphore(args.fof_concurrency)
+        log(f'FoF extraction concurrency limited to {args.fof_concurrency} of {args.workers} workers')
+    else:
+        args._fof_sem = None
 
     if args.workers > 1:
         # libgomp is not fork-safe: a child forked after the parent ran an OpenMP region with >1 threads deadlocks
