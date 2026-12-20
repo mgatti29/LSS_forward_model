@@ -326,9 +326,13 @@ def main():
         claimed[stage].update(sims)
 
     later_ok = lambda k: k == enabled[0] or later_jobs < I('MAX_JOBS_LATER', 4)
+    min_tb = float(c.get('MIN_FREE_TB', 30))
+    storage_ok = tb >= min_tb
+    if not storage_ok:
+        plan.append('STORAGE GUARD: %.1f TB free < %.0f TB floor — no new submissions' % (tb, min_tb))
 
     # ---- mocks: per pool, keep MOCKS_PENDING_<pool> queued jobs
-    for pool in c.get('MOCKS_POOLS', 'CORES64').split():
+    for pool in c.get('MOCKS_POOLS', 'CORES64').split() if storage_ok else []:
         short = c.get('MOCKS_TAG_' + pool, pool[:3])
         tag = '_m_' + short
         while pending(tag) + sum(1 for l in plan if tag in l) < I('MOCKS_PENDING_' + pool, 1):
@@ -338,7 +342,7 @@ def main():
             submit('mocks', short, c.get('MOCKS_PARTS_' + pool, pool), got[0], got[1], got[2],
                    c.get('MOCKS_TIME_' + pool, '1-00:00:00'), nodes=c.get('MOCKS_NODES_' + pool, ''))
             later_jobs += got[0] != enabled[0]
-    while (len(ready['mocks']) > I('MOCKS_FALLBACK_BACKLOG', 10 ** 9)
+    while (storage_ok and len(ready['mocks']) > I('MOCKS_FALLBACK_BACKLOG', 10 ** 9)
            and pending('m_FB') + sum(1 for l in plan if 'm_FB' in l) < 1):
         got = take('mocks', I('MOCKS_BATCH_FALLBACK', 3), 0, later_ok)
         if not got:
@@ -346,7 +350,8 @@ def main():
         submit('mocks', 'FB', c['MOCKS_FALLBACK_PARTS'], got[0], got[1], got[2], c.get('MOCKS_TIME_FALLBACK', '1-00:00:00'))
 
     # ---- baryons: while the baryonified backlog is below its target
-    while (pending('_b_') + sum(1 for l in plan if '_b_' in l) < I('BARYONS_PENDING', 2)
+    while (storage_ok
+           and pending('_b_') + sum(1 for l in plan if '_b_' in l) < I('BARYONS_PENDING', 2)
            and baryonified_backlog < I('BARYONIFIED_TARGET', 48)):
         got = take('baryons', I('BARYONS_BATCH', 4), float(c.get('PARTIAL_AFTER_H', 2)), later_ok)
         if not got:
@@ -362,7 +367,7 @@ def main():
     while True:
         size = I('PREP_BATCH', 6)
         if (prepared_backlog + size > I('PREPARED_TARGET', 48) or catalogs + size > I('CAP_SIMS', 400)
-                or tb < float(c.get('MIN_FREE_TB', 30))):
+                or not storage_ok):
             break
         got = take('prep', size, float(c.get('PARTIAL_AFTER_H', 2)) if require else 0,
                    lambda k: first_fresh(k) and later_ok(k))
