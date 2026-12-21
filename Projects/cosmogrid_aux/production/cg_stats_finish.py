@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Close the CPU-statistics claims of one batch (cg_measure_cpu.sbatch): DONE only if every measure worker of the
-batch exited 0 and cg_verify_stats finds 4 rotations x 4 samples x 6 statistics, all finite, with the frozen
+batch exited 0 (or not: a worker failure is charged only to runs whose statistics fail verification) and
+cg_verify_stats finds 4 rotations x 4 samples x 6 statistics, all finite, with the frozen
 config_hash; otherwise a failed attempt (the stats directory is wiped by the next claimer).
 usage: cg_stats_finish.py ROOT WORKERS_OK RUN [RUN ...]     (RUN = manifest line, .../raw/grid/<cosmo>/run_0)
 """
@@ -24,16 +25,17 @@ def main():
         rel = run.split('/raw/', 1)[1]
         sd = root/'stats_cpu'/Path(rel).parent.name/Path(rel).name
         bad = cg_verify_stats.problems('cpu', sd)
-        if not ok:
+        if bad and not ok:                 # only runs whose statistics fail are charged (no batch poisoning)
             bad = ['a measure worker of the batch exited non-zero'] + bad
         if bad:
-            q.mark_failed(k, '; '.join(bad[:10]))
+            if not q.mark_failed(k, '; '.join(bad[:10])):
+                print(f'(claim of {k} no longer ours: attempt not recorded)')
             bad_any += 1
             print(f'FAILED {k}: {bad[:3]}')
         else:
-            q.mark_done(k, dict(run=run, stats=str(sd), finished=time.strftime('%F %T'),
-                                bytes=sum(f.stat().st_size for f in sd.glob('*.npz'))))
-            print(f'DONE {k}')
+            ok_done = q.mark_done(k, dict(run=run, stats=str(sd), finished=time.strftime('%F %T'),
+                                          bytes=sum(f.stat().st_size for f in sd.glob('*.npz'))))
+            print(f'DONE {k}' if ok_done else f'NOT DONE {k}: claim no longer ours')
     sys.exit(1 if bad_any else 0)
 
 

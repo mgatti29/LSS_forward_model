@@ -15,9 +15,11 @@
 # kappa_CMB dmo + b0, 16 mocks; all products written tmp + os.replace), verify content (production/cg_verify_gen.py:
 # shapes, dtypes, finite values, prior range, mocks carrying the draw), and only then mark DONE (queue/gen/done/<key>.json
 # with sizes and timings).  Nothing is deleted except the partial outputs of a claimed run's previous attempt.
-# Watchdog: a stream whose process tree accumulates no CPU time for WATCHDOG_MIN (default 15) minutes is killed, its
-#   claim recorded as a failed attempt, and the stream restarted if >= 60 min remain (hangs after an OOM-killed
-#   pool worker were seen in the pilot).  Node memory is sampled every 30 s into logs/mem_<job>.txt.
+# Watchdog: a stream whose process tree accumulates no CPU time for WATCHDOG_MIN (default 15) minutes (and is not
+#   waiting for a CFS/input slot, heartbeat in ROOT/locks/waiting) is killed, its claim recorded as a failed attempt,
+#   and the stream restarted if >= 60 min remain (at most 3 abnormal exits per stream).  A stream exits rc 0 (no
+#   restart) on STOP, deadline, nothing claimable, backlog cap, or after 2 consecutive failed runs (circuit breaker).
+# STOP (ROOT/STOP) pauses everything at run boundaries: no new claims, running runs finish.  Immediate: scancel.  Node memory is sampled every 30 s into logs/mem_<job>.txt.
 # Configuration exactly as audited: production priors, one draw per cosmology, mass_cut 13.0 (default), no IA,
 # kappa_CMB and delta_b kept, mocks kept (deleted only by cg_gpu_pass.sh after CPU + GPU verification).
 # Permanent location of delta_b / kappa_CMB: pending user decision (NOT m5099 CFS); pscratch purge horizon ~8 weeks.
@@ -59,6 +61,9 @@ run_stream() {                                       # $1 = stream name; restart
   while true; do
     local left=$(( DEADLINE - $(date +%s) ))
     [ $left -lt 3600 ] && [ $n -gt 0 ] && break
+    [ $n -ge 3 ] && { echo "$(date '+%F %T') stream $s: 3 abnormal exits, giving up" >> $ROOT/logs/watchdog.log; break; }
+    # late start / STOP: no claimable work -> do not spend ~5 min loading inputs
+    $PY $HERE/production/cg_queue.py has-work $ROOT gen $MANIFEST || { echo "stream $s: no claimable work or STOP"; break; }
     setsid env OMP_NUM_THREADS=1 $PY -u $HERE/cg_make_mocks.py --queue-root $ROOT --manifest $MANIFEST \
         --deadline $DEADLINE --stream ${JOB}_$s --est-min $EST_MIN --out-root $ROOT/mocks --scratch $ROOT/scratch \
         --keep-delta-b --kappa-cmb --nproc 64 --mock-procs 16 --lensing-threads 64 \
@@ -68,6 +73,9 @@ run_stream() {                                       # $1 = stream name; restart
       sleep 60
       local cpu=$(ps -o times= --sid $pid 2>/dev/null | awk '{t+=$1} END{print t+0}')
       if [ "$cpu" = "$last" ]; then still=$((still + 1)); else still=0; last=$cpu; fi
+      # waiting for a CFS / input slot (heartbeat touched every poll by cg_queue.Slots) is not a hang
+      hb=$ROOT/locks/waiting/$(hostname)_$pid
+      if [ -f $hb ] && [ $(( $(date +%s) - $(stat -c %Y $hb) )) -lt 120 ]; then still=0; fi
       if [ $still -ge $WATCHDOG_MIN ]; then
         echo "$(date '+%F %T') watchdog: stream $s pid $pid no CPU progress for $WATCHDOG_MIN min, killing" \
             | tee -a $ROOT/logs/watchdog.log

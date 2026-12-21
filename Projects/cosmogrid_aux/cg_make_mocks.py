@@ -442,11 +442,30 @@ def backlog_bytes(root):
     return tot
 
 
+def aux_code_sha():
+    """sha256 of the aux code that generates and verifies (this driver, adapter, queue, verifier); recorded in every
+    DONE record, checked by cg_cron.py against the frozen value (code drift -> STOP)."""
+    import hashlib
+    h = hashlib.sha256()
+    for f in (HERE/'cg_make_mocks.py', HERE/'cg_adapter.py', HERE/'production'/'cg_queue.py',
+              HERE/'production'/'cg_verify_gen.py'):
+        h.update(f.read_bytes())
+    return h.hexdigest()[:16]
+
+
 def queue_loop(args, samples):
     q = cg_queue.Queue(args.queue_root, 'gen')
     runs = [Path(l) for l in args.manifest.read_text().split()]
-    n_done, n_failed = 0, 0
+    n_done, n_failed, consecutive = 0, 0, 0
+    failed_here = set()                      # runs this stream failed: left to other streams / later jobs
+    code_sha = aux_code_sha()
     while True:
+        if cg_queue.stop_requested(args.queue_root):
+            mm.log('queue: STOP file present: stop claiming')
+            break
+        if consecutive >= 2:
+            mm.log(f'queue: circuit breaker: {consecutive} consecutive failures in this stream: exit')
+            break
         est = _estimate_s(q, 60*args.est_min)
         left = args.deadline - time.time() if args.deadline else np.inf
         if left < 1.15*est + 180:
@@ -463,7 +482,7 @@ def queue_loop(args, samples):
         picked = None
         for run in runs:
             k = cg_queue.key_of(run)
-            if q.is_done(k) or (q.base/'claims'/k).exists():
+            if k in failed_here or not q.claimable(k):
                 continue
             if q.claim(k, args.stream):
                 picked = run
@@ -472,6 +491,11 @@ def queue_loop(args, samples):
             mm.log('queue: nothing left to claim')
             break
         out = out_dir_for(picked, args.out_root)
+        if q.is_done(k) or not q.owns(k):  # finished or lost meanwhile: never touch its directory
+            mm.log(f'queue: {k} done or claim lost before start: skipped')
+            if q.owns(k):
+                q.release(k, 'released (already done)')
+            continue
         if out.exists():                    # previous attempt (preempted / failed): never reuse partial outputs
             for f in out.iterdir():
                 if f.is_file():
@@ -487,16 +511,21 @@ def queue_loop(args, samples):
             q.mark_failed(k, '; '.join(bad))
             mm.log(f'queue: {k} FAILED verification/exception: {bad[:3]}')
             n_failed += 1
+            consecutive += 1
+            failed_here.add(k)
         else:
             rec = dict(run=str(picked), out=str(out), wall_s=time.time() - t0, stream=args.stream,
                        job=os.environ.get('SLURM_JOB_ID'), task=os.environ.get('SLURM_ARRAY_TASK_ID'),
                        host=os.uname().nodename, finished=time.strftime('%F %T'), sizes=cg_verify_gen.sizes(out),
                        baryon_draw={kk: float(v) for kk, v in
                                     np.load(out/'sys_baryo_0.npy', allow_pickle=True)[1].items()},
-                       mocks_done=json.loads((out/'mocks_done.json').read_text()))
-            q.mark_done(k, rec)
-            mm.log(f'queue: {k} DONE in {rec["wall_s"]/60:.1f} min')
-            n_done += 1
+                       mocks_done=json.loads((out/'mocks_done.json').read_text()), aux_code_sha=code_sha)
+            if q.mark_done(k, rec):
+                mm.log(f'queue: {k} DONE in {rec["wall_s"]/60:.1f} min')
+                n_done += 1
+            else:
+                mm.log(f'queue: {k} verified but claim no longer ours: not marked DONE')
+            consecutive = 0
         gc.collect()
     mm.log(f'queue: stream {args.stream} finished: {n_done} done, {n_failed} failed')
     return 0

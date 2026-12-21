@@ -3,6 +3,12 @@
 
 Each invocation:
   0. PAUSE: if ROOT/STOP exists, log 'paused' and exit (touch ROOT/STOP to pause, rm to resume; or scrontab -r).
+     STOP also makes every worker stop claiming (running runs finish): it pauses everything at run boundaries.
+     To kill immediately: scancel the cgaux_gen / cgaux_mcpu arrays.
+  1b. Circuit breakers (create STOP, log ERROR, submit nothing): > MAX_EXHAUSTED exhausted runs, >= MAX_FAIL_PER_HOUR
+     failed attempts in the last hour, or code drift in a DONE record of the last 2 h (production package not
+     FROZEN_LFM, or aux code hash != ROOT/aux_code_sha.txt).  The campaign runs the aux scripts from the home tree,
+     which must stay frozen while it runs.
   1. Sanity: manifest readable, queue directories present, squeue answers; on any inconsistency: log and do nothing.
   2. Reap stale claims of both stages (jobs no longer RUNNING) -> they become claimable again (failed attempts are retried
      by the workers themselves up to cg_queue.MAX_ATTEMPTS; exhausted runs are listed in the log line).
@@ -27,8 +33,9 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import cg_queue                                    # noqa: E402
 
-ROOT = Path('/pscratch/sd/m/mgatti/cosmogrid_aux/v1_campaign')
-MANIFEST = HERE/'manifests'/'cg_aux_v1_tier2500.txt'
+import os
+ROOT = Path(os.environ.get('CG_ROOT', '/pscratch/sd/m/mgatti/cosmogrid_aux/v1_campaign'))   # CG_ROOT/CG_MANIFEST: tests
+MANIFEST = Path(os.environ.get('CG_MANIFEST', HERE/'manifests'/'cg_aux_v1_tier2500.txt'))
 SBATCH_ARGS = ['-A', 'm5099', '-q', 'overrun']
 MAX_GEN_TASKS = 400          # submitted (pending + running) generation tasks
 MAX_CPU_TASKS = 40           # submitted CPU-statistics tasks
@@ -36,6 +43,10 @@ RUNS_PER_TASK = 8            # generation: pilot 2026-12-21: 2 streams x ~22 min
 RUNS_PER_CPU_TASK = 48       # CPU statistics: pilot 8 runs per 815-s round, 7 rounds per 2-h task (~56)
 BACKLOG_TB = 2.0
 LOG = ROOT/'cron.log'
+MAX_EXHAUSTED = 20           # circuit breaker: more exhausted runs (either stage) -> STOP
+MAX_FAIL_PER_HOUR = 10       # circuit breaker: failed attempts in the last hour (either stage) -> STOP
+FROZEN_LFM = '40fb658'       # production package of every DONE record (mocks_done.git)
+FROZEN_AUX = ROOT/'aux_code_sha.txt'   # aux code hash frozen at release (cg_make_mocks.aux_code_sha)
 
 
 def log(msg):
@@ -75,12 +86,42 @@ def main():
     try:
         runs = MANIFEST.read_text().split()
         keys = [cg_queue.key_of(r) for r in runs]
-        if len(keys) != 2500 or len(set(keys)) != 2500:
+        if not keys or len(set(keys)) != len(keys) or (MANIFEST.name == 'cg_aux_v1_tier2500.txt' and len(keys) != 2500):
             raise RuntimeError(f'manifest has {len(keys)} lines / {len(set(keys))} unique keys')
         qg, qc = cg_queue.Queue(ROOT, 'gen'), cg_queue.Queue(ROOT, 'cpu')
         n_gen_sub, n_gen_run = n_tasks('cgaux_gen')
         n_cpu_sub, n_cpu_run = n_tasks('cgaux_mcpu')
         reaped = 0 if dry else qg.reap() + qc.reap()
+        # circuit breakers and code drift: STOP (no submission) and ERROR
+        trip = []
+        now = time.time()
+        recent = 0
+        for q in (qg, qc):
+            for f in (q.base/'failed').glob('*.json'):
+                try:
+                    for a in json.loads(f.read_text())['attempts']:
+                        if now - time.mktime(time.strptime(a['time'], '%Y-%m-%d %H:%M:%S')) < 3600:
+                            recent += 1
+                except Exception:
+                    pass
+        if recent >= MAX_FAIL_PER_HOUR:
+            trip.append(f'{recent} failed attempts in the last hour')
+        frozen_aux = FROZEN_AUX.read_text().strip() if FROZEN_AUX.exists() else None
+        drift = []
+        for f in (qg.base/'done').glob('*.json'):
+            if now - f.stat().st_mtime > 7200:
+                continue                                    # older records were checked by earlier invocations
+            try:
+                r = json.loads(f.read_text())
+                if not str(r['mocks_done']['git']).startswith(FROZEN_LFM):
+                    drift.append(f'{f.stem}: package {r["mocks_done"]["git"]}')
+                if frozen_aux and ('aux_code_sha' in r or f.stat().st_mtime > FROZEN_AUX.stat().st_mtime) \
+                        and r.get('aux_code_sha') != frozen_aux:
+                    drift.append(f'{f.stem}: aux code {r.get("aux_code_sha")} != {frozen_aux}')
+            except Exception as e:
+                drift.append(f'{f.stem}: unreadable ({e})')
+        if drift:
+            trip.append(f'code drift: {drift[:3]}')
         gdone = {f.stem for f in (qg.base/'done').glob('*.json')}
         cdone = {f.stem for f in (qc.base/'done').glob('*.json')}
         if not cdone <= gdone:
@@ -92,6 +133,13 @@ def main():
         c_rem = [k for k in keys if k in gdone and k not in cdone and k not in cex]
         sys.path.insert(0, str(HERE.parent))
         backlog = sum(_mocks_bytes(qg, k) for k in gdone - cdone)
+        if len(gex) + len(cex) > MAX_EXHAUSTED:
+            trip.append(f'{len(gex) + len(cex)} exhausted runs > {MAX_EXHAUSTED}')
+        if trip:
+            if not dry:
+                (ROOT/'STOP').touch()
+            log(f'{tag}ERROR circuit breaker -> STOP created, nothing submitted: {"; ".join(trip)}')
+            return
         sub = []
         if not g_rem and not c_rem:
             nh = node_hours()

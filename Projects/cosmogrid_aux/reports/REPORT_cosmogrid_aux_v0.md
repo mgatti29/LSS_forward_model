@@ -222,14 +222,14 @@ Caveat: a 3-dof sigma makes the p95 heavy-tailed.
 
 **Generation:**
 - 16/16 runs DONE and verified by cg_verify_gen.
-- Wall per run 18.6-23.1 min (median 21.9), with 2 streams per node; start-up 4.5-5 min (input load from pscratch 271-285 s with 4 concurrent readers).
+- Wall per run 18.6-23.1 min (median 21.3), with 2 streams per node; start-up 4.5-5 min (input load from pscratch 271-290 s with 4 concurrent readers).
 - Contention factor about 1.0: cosmo_152014 took 19.6 min with 2 streams vs about 23.6 min single-stream in the earlier pilot.
 - Minimum MemAvailable 148 GiB and 166-207 GiB on the two nodes (of 503 GB), so 2 streams per node stays; 3 would risk OOM.
 - CFS read per run: 3.0 GB compressed_shells + 1.24 GB pkd_halos, read in 28-64 s + 12-16 s.
 
 **Kill-and-restart test:**
 - Stream ia1_s1 was killed (SIGKILL to its process group) mid-baryonification of cosmo_172798.
-- The claim was released as failed attempt 1, the stream restarted, reclaimed the run, wiped the directory and redid it: DONE 26 min later and verified.
+- The stream wrapper's `cg_queue.py release-pid` released the claim as failed attempt 1 (the reaper was not involved), the stream restarted, reclaimed the run, wiped the directory and redid it: DONE 26 min later and verified.
 - Its baryon draw is identical to the v0 pilot (deterministic seed).
 - The cosmo_152014 kappa_CMB b0 and mocks are bit-identical to the earlier pilot, so the staged pscratch inputs reproduce the CFS inputs.
 
@@ -251,3 +251,24 @@ Caveat: a 3-dof sigma makes the p95 heavy-tailed.
 - To pause: `touch /pscratch/sd/m/mgatti/cosmogrid_aux/v1_campaign/STOP`. To remove the cron: `scrontab -r`.
 
 **Purge:** pscratch purges files not accessed for about 8 weeks. The first products (2026-12-21) are at risk from about 2027-02-15 unless they are read or moved; the permanent location is still pending.
+
+## 11. Live-risk fixes after the campaign audit (follow-up 5, 2026-12-21)
+
+The campaign was paused (array 63601053 held, STOP) and the following was fixed. Tests: `pilot/test_queue_fu5.py` on a scratch root, 32/32 pass (`/pscratch/sd/m/mgatti/cosmogrid_aux/v0_pilot/fu5_test.log`).
+
+- **Circuit breakers:**
+  - A stream exits rc 0 after 2 consecutive failed runs and never retries a run it failed itself.
+  - The cron creates STOP and logs ERROR on: > 20 exhausted runs; >= 10 failed attempts in the last hour; a DONE record whose package is not 40fb658; or a DONE record whose aux code hash differs from `v1_campaign/aux_code_sha.txt` (01345d3a2bf0ec3d).
+  - The campaign runs the aux scripts from the home tree, which must stay frozen during the campaign.
+- **Claims:**
+  - Release, DONE and failed act only if owner.json (job, host, pid) is the caller's. A run whose claim was lost is neither marked DONE nor wiped, and the GPU stage keeps its mocks.
+  - The reaper re-reads owner.json and removes a claim by an atomic rename to a tombstone. With 8 concurrent reapers on 40 stale claims, each claim is released exactly once.
+  - The reaper uses one user-wide squeue; any squeue error releases nothing.
+  - Non-numeric owner job ids count as live for 12 h. A claim without a numeric SLURM_JOB_ID is refused.
+- **STOP:**
+  - Honoured by every claim path and by the cron.
+  - Streams check `has-work` before the 5-min input load, which also prevents late starts that find nothing to do.
+  - STOP pauses at run boundaries; scancel kills immediately.
+- **CPU statistics:** a failed worker is charged only to runs whose statistics fail verification. Retries are claimed after fresh runs, in shuffled batches.
+- **Watchdog:** streams waiting for a CFS or input slot touch a heartbeat (`locks/waiting`) and are not killed. A stream is given up after 3 abnormal exits.
+- **Relaunch:** the held array was cancelled and the 03:00 cron cycle resubmitted generation as array 63602363 (311 tasks, m5099 overrun) from the fixed sbatch. A second cron invocation submitted nothing.

@@ -25,7 +25,7 @@ def main():
         rel = Path(run.split('/raw/', 1)[1])
         tail = Path(rel.parent.name)/rel.name
         bad = cg_verify_stats.problems('cpu', root/'stats_cpu'/tail) + cg_verify_stats.problems('gpu', root/'stats_gpu'/tail)
-        if not ok:
+        if bad and not ok:                 # only runs whose statistics fail are charged (no batch poisoning)
             bad = ['a GPU worker of the batch exited non-zero'] + bad
         if bad:
             q.mark_failed(k, '; '.join(bad[:10]))
@@ -34,7 +34,10 @@ def main():
             continue
         mocks = sorted((root/'mocks'/rel).glob('mock_noia_b0_r*_*.npy'))
         freed = sum(f.stat().st_size for f in mocks)
-        q.mark_done(k, dict(run=run, finished=time.strftime('%F %T'), mocks_deleted=len(mocks), bytes_freed=freed))
+        if not q.mark_done(k, dict(run=run, finished=time.strftime('%F %T'), mocks_deleted=len(mocks),
+                                   bytes_freed=freed)):
+            print(f'NOT DONE {k}: claim no longer ours (mocks kept)')
+            continue
         for f in mocks:
             f.unlink()
         print(f'DONE {k}: deleted {len(mocks)} mocks ({freed/1e9:.2f} GB)')
