@@ -1,0 +1,114 @@
+{
+ "_doc": "CosmoGridV1 auxiliary DES/DECADE ensemble, configuration v1 (PREPARED, NOT LAUNCHED). One N-body realisation per CosmoGrid grid cosmology x 1 baryon draw x 4 rotations x 4 samples, no IA, production SC lpor_v2 (gamma = 0), production masks / n(z) realisations / noise products, all read by the production driver Projects/des_decade_run/make_mocks.py at tag des_decade_v0.4 (imported unchanged by cg_make_mocks.py). Target: <= 2,500 cosmologies x 4 rotations = <= 10,000 mocks per sample.",
+ "version": "cg_aux_v1",
+ "production_code": {
+  "worktree": "/pscratch/sd/m/mgatti/lfm_sc_lpor_batched",
+  "tag": "des_decade_v0.4",
+  "commit": "0b34a7a",
+  "package_files_identical_to_tag": true,
+  "driver": "/global/u2/m/mgatti/LSS_forward_model/Projects/cosmogrid_aux/cg_make_mocks.py",
+  "adapter": "/global/u2/m/mgatti/LSS_forward_model/Projects/cosmogrid_aux/cg_adapter.py",
+  "config_sha256": {
+   "config/samples.json": "110936ae0e3404e648108a1adac41f50cb00ceab5fe9c463b0bef8f8c2483427",
+   "config/sc_priors.json": "04cd987036ffcc62593539150ecc2b4084b32c336d514dbc040a91cdb81ecb6c",
+   "config/large_inputs.json": "18577e6e69d879399690edfa86d61f1a88ec3649c3474a6b73aa89f4d58a8c09",
+   "config/decade_fd_mask.json": "f1c3075d8c2c4f7bbbced7bf0aa2547b1b6361d26fd0c4556b7bc773d517c704",
+   "config/ia_priors.json": "568c0ae162d604505e9b62cf5193f2f9ad51c7c4294c88fd4a232325c5a48e79",
+   "data/nz_DESY6.npy": "562328239d9259ee4096fe6601e055c8f28c045623b8e3d93b7196fa64eb8903",
+   "data/nz_BFD.npy": "42a3672fbac6d0d314dc561036b55cba4ac257c0662180e3edd81cbe4d6df4da",
+   "data/nz_NGC.npy": "9c6cc14000e7da27f9209a213b466b10c0f41aee96eae72dba0bb603ebcc6388",
+   "data/nz_SGC.npy": "de24cdea2aa1944d65989db5bd3dec0af4e99851c8228ece659d304fdb9692e5"
+  }
+ },
+ "input": {
+  "suite": "CosmoGridV1 (Kacprzak et al. 2023, arXiv:2209.04662; cite Fluri et al. 2022, PRD 105, 083518 per TERMS_OF_USE)",
+  "root": "/global/cfs/cdirs/des/cosmogrid/raw/grid",
+  "metainfo": "/global/cfs/cdirs/des/cosmogrid/CosmoGridV1_metainfo.h5",
+  "products_read": [
+   "compressed_shells.npz (shells, shell_info)",
+   "pkd_halos.tar.gz (FoF steps with z < 1 only)"
+  ],
+  "products_never_used": [
+   "baryonified_shells.npz (CosmoGrid's own baryonification, NSIDE 512)",
+   "processed/*"
+  ],
+  "realisation": "run_0 of every grid cosmology (7 available: run_0..run_6, distinct pkd seeds); one realisation per cosmology",
+  "read_in_place": true
+ },
+ "selection": {
+  "manifest_builder": "production/cg_make_manifest.py",
+  "classes_from": "reports/coverage/cosmogrid_classes.csv (cg_coverage.py)",
+  "tiers": {
+   "500": "all LCDM-production 'overlapping' (5-D) + nearest-in-w0 'boundary' to 500, ordered by |w0 + 1|",
+   "1000": "tier 500 + remaining wCDM-domain (6-D) overlapping/boundary by d5",
+   "2500": "all grid cosmologies (out-of-domain included, flagged)"
+  }
+ },
+ "mocks": {
+  "samples": [
+   "DESY6",
+   "BFD",
+   "NGC",
+   "SGC"
+  ],
+  "rotations": [
+   0,
+   1,
+   2,
+   3
+  ],
+  "baryon_draws": [
+   0
+  ],
+  "baryon_prior": "make_mocks.BARYON_PRIORS (M_c log10 [12.5, 15.5], theta_ej [3, 10], eta log10 [-2, -0.1]); one draw per cosmology (stable_seed(sim_id, 'baryons', 0)) stored in sys_baryo_0.npy and in every mock/stats params; halos z < 1, M_FoF > 1e13 Msun (production) i.e. every CosmoGrid halo above its FoF floor (151 particles: 10^12.81-10^13.61 Msun across the grid, units checked against the decoded catalogue); optional common cut --mass-cut (e.g. 13.61), decision pending (user)",
+  "ia": "none (model label 'noia'; NLA path at A_IA = 0)",
+  "sc": "lpor_v2 (config/sc_priors.json), gamma = 0, DECADE C0.3 footprint",
+  "nside": 1024,
+  "kappa_cmb": "noiseless, production maps.make_kappa_cmb (Born, z_s = 1100, NSIDE 2048 RING float32, native shells z <= 2 from the CosmoGrid counts + coshirex ladder, baryon correction from delta_b) via cg_make_mocks --kappa-cmb: kappa_cmb_2048_{dmo,b0}.npy + kappa_cmb_2048_meta.json",
+  "float32": [
+   "outputs",
+   "fields"
+  ],
+  "seeds": "make_mocks.stable_seed(sim_id, ...) with sim_id = 'CosmoGridV1/grid/<cosmo>/run_0'"
+ },
+ "outputs": {
+  "root": "/pscratch/sd/m/mgatti/cosmogrid_aux/v1_campaign",
+  "layout": "<root>/mocks/grid/<cosmo>/run_0/{mock_noia_b0_r<r>_<sample>.npy, nuisance_b0_r<r>.npy, sys_baryo_0.npy, cosmogrid_meta.json, sc_prescription.json, mocks_done.json}; stats in <root>/stats_cpu/<cosmo>/run_0/stats_noia_b0_r<r>.npz and <root>/stats_gpu/<cosmo>/run_0/{stats_gpu_noia_b0_r<r>.npz, stats_gpu_i3pcf_<sample>_noia_b0_r<r>.npz} (measure scripts keep the last two path parts, no grid/ level); bookkeeping <root>/{gpu_queue,gpu_done,incomplete_cpu,incomplete_gpu,finalize_log}.txt (production/cg_finalize.py); mocks deleted only after cg_verify_stats.py passes",
+  "metadata_kept": "cosmology (CosmoGrid + package sims_parameters), CosmoGrid ids/seeds, baryon draw, SC bias/slope, n(z)/m realisation row, noise seeds, rotation, prescription, package git hash",
+  "store_maps": "two-stage: mocks kept from generation until cg_gpu_pass.sh has verified CPU + GPU statistics, then deleted (cg_finalize.py deletes only mock_noia_b0_r*_*.npy); delta_b_1024_0.npy and kappa_cmb_2048_*.npy are permanent products (user decision 2026-12-20) and are never deleted by the pipeline"
+ },
+ "splits": {
+  "builder": "production/cg_splits.py",
+  "grouping": "by CosmoGrid cosmology (= N-body realisation, one per cosmology); never by rotation or sample",
+  "fractions": {
+   "train": 0.8,
+   "val": 0.1,
+   "test": 0.1
+  },
+  "test_policy": "test ids written once, never opened for tuning or audits"
+ },
+ "scope": "user decision 2026-12-20: all 2,500 grid cosmologies (tier 2500 manifest) x run_0 x ONE baryon draw (3 parameters from the production prior, shared by the 4 rotations) x rotations 0-3, no IA; all statistics (CPU v1, GPU dST, i3PCF on 4 rotations); two stages: complete generation first, measurement afterwards",
+ "stages": {
+  "1_generation": "production/cg_generate.sbatch: -A m5099 -q overrun, 2 h array tasks, file-system work queue (production/cg_queue.py), 2 streams/node, verified DONE (production/cg_verify_gen.py), watchdog, inputs from the staged pscratch copy (DES_DECADE_INPUTS)",
+  "archive": "NOT YET: permanent location of delta_b / kappa_CMB / halo lightcones pending user decision (m5099 CFS has no room; des CFS needs approval). Products stay on pscratch (/pscratch/sd/m/mgatti/cosmogrid_aux/v1_campaign/mocks, purge horizon ~8 weeks); per-run sizes in queue/gen/done/<key>.json (cg_status.py totals).",
+  "2a_cpu_statistics": "production/cg_measure_cpu.sbatch: -A m5099 -q overrun, 2 h array tasks, claims gen-DONE runs in batches of 8, DONE via production/cg_stats_finish.py (cg_verify_stats: all finite, frozen config_hash)",
+  "2b_gpu_statistics": "NOT YET (GPU not committed; i3PCF profiling first). cg_gpu_pass.sh still lacks claiming: must adopt cg_queue before use"
+ },
+ "storage": {
+  "per_cosmology_GB": {
+   "delta_b_1024_0 (69 shells float32)": 3.47,
+   "delta_b z<1 shells only (46 of 69 differ from DMO)": 2.31,
+   "kappa_cmb_2048 dmo + b0": 0.4,
+   "halo_lightcone_bary.parquet": 0.22,
+   "mocks (16, until measured)": 1.27,
+   "statistics CPU + GPU": 0.004
+  },
+  "total_2500_TB": {
+   "permanent (full delta_b)": 10.3,
+   "permanent (z<1 delta_b shells)": 7.4,
+   "mocks (transient)": 3.2,
+   "peak scratch if all generated before measuring": 13.6
+  },
+  "permanent_location": "not pscratch (purged). m5099 CFS: 100.2 / 102.4 TB used (2.2 TB free, 2026-12-20) -> cannot host without a quota increase; des CFS: 466 / 511 TB (45 TB free) -> fits (~23% of the free space), needs des allocation-owner approval; HPSS backup recommended"
+ }
+}

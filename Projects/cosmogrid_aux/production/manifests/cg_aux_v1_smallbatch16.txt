@@ -1,0 +1,16 @@
+/global/cfs/cdirs/des/cosmogrid/raw/grid/cosmo_152014/run_0
+/global/cfs/cdirs/des/cosmogrid/raw/grid/cosmo_172798/run_0
+/global/cfs/cdirs/des/cosmogrid/raw/grid/cosmo_031598/run_0
+/global/cfs/cdirs/des/cosmogrid/raw/grid/cosmo_139892/run_0
+/global/cfs/cdirs/des/cosmogrid/raw/grid/cosmo_144546/run_0
+/global/cfs/cdirs/des/cosmogrid/raw/grid/cosmo_200467/run_0
+/global/cfs/cdirs/des/cosmogrid/raw/grid/cosmo_047676/run_0
+/global/cfs/cdirs/des/cosmogrid/raw/grid/cosmo_025075/run_0
+/global/cfs/cdirs/des/cosmogrid/raw/grid/cosmo_072443/run_0
+/global/cfs/cdirs/des/cosmogrid/raw/grid/cosmo_157238/run_0
+/global/cfs/cdirs/des/cosmogrid/raw/grid/cosmo_082366/run_0
+/global/cfs/cdirs/des/cosmogrid/raw/grid/cosmo_018700/run_0
+/global/cfs/cdirs/des/cosmogrid/raw/grid/cosmo_088642/run_0
+/global/cfs/cdirs/des/cosmogrid/raw/grid/cosmo_125387/run_0
+/global/cfs/cdirs/des/cosmogrid/raw/grid/cosmo_111246/run_0
+/global/cfs/cdirs/des/cosmogrid/raw/grid/cosmo_093810/run_0

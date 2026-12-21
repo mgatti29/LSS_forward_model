@@ -1,0 +1,11 @@
+# cg_aux_v1 campaign driver (production/cg_cron.py), every 30 min on the cron QOS of m5099.
+# install: scrontab production/cg_aux_v1.scrontab   (REPLACES the user's scrontab: merge by hand if one exists)
+# pause:   touch /pscratch/sd/m/mgatti/cosmogrid_aux/v1_campaign/STOP   (resume: rm that file)
+# remove:  scrontab -r      log: /pscratch/sd/m/mgatti/cosmogrid_aux/v1_campaign/cron.log
+#SCRON -A m5099
+#SCRON -q cron
+#SCRON -t 00:15:00
+#SCRON -J cgaux_cron
+#SCRON -o /pscratch/sd/m/mgatti/cosmogrid_aux/v1_campaign/logs/cron_slurm.out
+#SCRON --open-mode=append
+*/30 * * * * PYTHONNOUSERSITE=1 /global/cfs/cdirs/m5099/env/pyccl_env/bin/python /global/u2/m/mgatti/LSS_forward_model/Projects/cosmogrid_aux/production/cg_cron.py
