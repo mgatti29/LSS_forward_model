@@ -44,7 +44,7 @@ CLEAN_ENV = {k: v for k, v in os.environ.items()
 MAN = os.path.join(HERE, 'manifests')             # set from the configuration (MANIFESTS) in main
 BATCH_DIR = os.path.join(MAN, 'batches')
 LFM = os.path.abspath(os.path.join(HERE, '..', '..', '..'))      # the checkout holding this script (run by the jobs)
-STAGES = ('prep', 'baryons', 'mocks')
+STAGES = ('prep', 'baryons', 'tsz', 'mocks')
 LETTER = {'p': 'prep', 'b': 'baryons', 'm': 'mocks'}
 JOB_RE = re.compile(r'^(.+)_([pbm])_(.+)$')
 
@@ -215,14 +215,14 @@ def main():
 
     # ---- state of every simulation of the enabled classes
     ready = {s: [] for s in STAGES}            # (class, suite, sim, waiting since)
-    counts = OrderedDict((k, 0) for k in ('fresh', 'prepping', 'prepared', 'baryonifying', 'baryonified', 'mocking',
-                                          'done', 'held', 'attention'))
+    counts = OrderedDict((k, 0) for k in ('fresh', 'prepping', 'prepared', 'baryonifying', 'baryonified',
+                                          'tsz_ready', 'tszing', 'mocking', 'done', 'held', 'attention'))
     if require:
         counts['waiting'] = 0                  # REQUIRE_SIM files not yet in the simulation directory
     attention, catalogs, prepared_backlog, baryonified_backlog = [], 0, 0, 0
     fresh_left = {}
     for cls in enabled:
-        allowed = c.get('STAGES_' + cls, 'prep baryons mocks').split()
+        allowed = c.get('STAGES_' + cls, 'prep baryons tsz mocks').split()
         fresh_left[cls] = 0
         for suite in c.get('SUITES_' + cls, '').split():
             path = os.path.join(MAN, cls, suite + '.txt')
@@ -230,7 +230,7 @@ def main():
                 continue
             for sim in (l.strip() for l in open(path) if l.strip()):
                 d = done_stages(sim, allowed)
-                if 'prep' in d and 'mocks' not in d:
+                if 'prep' in d and not ({'tsz', 'mocks'} <= d):
                     catalogs += 1
                 if allowed[-1] in d:
                     counts['done' if allowed[-1] == 'mocks' else 'held'] += 1; continue
@@ -239,7 +239,7 @@ def main():
                         os.path.exists(os.path.join(sim, f)) for f in require):
                     counts['waiting'] += 1; continue
                 if sim in claimed[nxt]:
-                    counts[{'prep': 'prepping', 'baryons': 'baryonifying', 'mocks': 'mocking'}[nxt]] += 1
+                    counts[{'prep': 'prepping', 'baryons': 'baryonifying', 'tsz': 'tszing', 'mocks': 'mocking'}[nxt]] += 1
                     if nxt == 'prep':
                         catalogs += 1
                         prepared_backlog += 1      # in-flight prep counts toward PREPARED_TARGET on every pass
@@ -262,10 +262,10 @@ def main():
                         since = os.path.getmtime(os.path.join(od(sim), prev + '_done.json'))
                     except OSError:
                         since = now
-                    counts['prepared' if nxt == 'baryons' else 'baryonified'] += 1
+                    counts['prepared' if nxt == 'baryons' else 'baryonified' if nxt == 'mocks' else 'tsz_ready'] += 1
                     if nxt == 'baryons':
                         prepared_backlog += 1
-                    else:
+                    elif nxt == 'mocks':
                         baryonified_backlog += 1
                 ready[nxt].append((cls, suite, sim, since))
 
@@ -273,7 +273,7 @@ def main():
     tb = st_fs.f_bavail * st_fs.f_frsize / 1e12
     pending = lambda tag: sum(1 for jid, n, st, r, p in q if st == 'PENDING' and tag in n)
     upstream = lambda cls, stage: (lambda al: al[al.index(stage) - 1] if stage in al and al.index(stage) else None)(
-        c.get('STAGES_' + cls, 'prep baryons mocks').split())
+        c.get('STAGES_' + cls, 'prep baryons tsz mocks').split())
     later_jobs = sum(1 for jid, n, st, r, p in q if JOB_RE.match(n) and JOB_RE.match(n).group(1)[len(prefix):] in enabled[1:])
     plan = []
 
@@ -360,6 +360,16 @@ def main():
         submit('baryons', 'B', c['BARYONS_PARTS'], got[0], got[1], got[2], c.get('BARYONS_TIME', '12:00:00'),
                stage_nice=I('NICE_baryons_low') if low else None)
         baryonified_backlog += len(got[2])
+        later_jobs += got[0] != enabled[0]
+
+    # ---- tsz: independent of baryons/mocks; keep TSZ_PENDING queued jobs
+    while (storage_ok
+           and pending('_t_') + sum(1 for l in plan if '_t_' in l) < I('TSZ_PENDING', 2)):
+        got = take('tsz', I('TSZ_BATCH', 6), float(c.get('PARTIAL_AFTER_H', 2)), later_ok)
+        if not got:
+            break
+        submit('tsz', 'T', c.get('TSZ_PARTS', c.get('BARYONS_PARTS', 'CORES64')), got[0], got[1], got[2],
+               c.get('TSZ_TIME', '12:00:00'))
         later_jobs += got[0] != enabled[0]
 
     # ---- prep: keep prepared-not-baryonified + in-flight prep below PREPARED_TARGET, within the storage cap

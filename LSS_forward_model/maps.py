@@ -1136,6 +1136,32 @@ def baryonforge_cosmology(cosmo_pyccl, sims_parameters):
     return cosmo_pyccl, cdict
 
 
+def paint_tsz(ra, dec, M, z, bpar, cosmo_pyccl, cdict, nside, njobs=16):
+    """Paint halos into a full-sky Compton-y map. M in physical Msun (FoF or M200c, as appropriate)."""
+    mask = np.isfinite(M) & (M > 0)
+    ra, dec, M, z = ra[mask], dec[mask], M[mask], z[mask]
+    halos_ = bfn.utils.HaloLightConeCatalog(ra, dec, M, z, cosmo=cdict)
+    Gas = bfn.Profiles.Gas(**bpar)
+    DMB = bfn.Profiles.DarkMatterBaryon(**bpar, twohalo=0 * bfn.Profiles.TwoHalo(**bpar))
+    PRS = bfn.Profiles.Pressure(gas=Gas, darkmatterbaryon=DMB)
+    PRS = PRS * (1 - bfn.Profiles.Thermodynamic.NonThermalFrac(**bpar))
+    PRS = bfn.Profiles.ThermalSZ(PRS)
+    PRS = bfn.Profiles.misc.ComovingToPhysical(PRS, factor=-3)
+    PRS = bfn.utils.ConvolvedProfile(PRS, bfn.utils.HealPixel(NSIDE=nside))
+    PRS = bfn.utils.TabulatedProfile(PRS, cosmo_pyccl)
+    zmin, zmax = float(z.min()), float(z.max())
+    PRS.setup_interpolator(z_min=max(1e-4, zmin), z_max=zmax + 0.01, N_samples_z=10, z_linear_sampling=True,
+                           R_min=1e-4, R_max=300, N_samples_R=2000, verbose=False)
+    shell = bfn.utils.LightconeShell(np.zeros(hp.nside2npix(nside), dtype=np.float64), cosmo=cdict)
+    runner = bfn.Runners.PaintProfilesShell(halos_, shell, epsilon_max=bpar["epsilon_max"], model=PRS, verbose=False)
+    jobs = min(njobs, max(1, len(M) // 5000))
+    if jobs <= 1:
+        return np.asarray(runner.process(), dtype=np.float64), int(mask.sum())
+    import joblib
+    with joblib.parallel_backend("loky"):
+        return np.asarray(bfn.utils.SplitJoinParallel(runner, njobs=jobs).process(), dtype=np.float64), int(mask.sum())
+
+
 def make_tsz_and_baryonified_density(
     path_simulation: str,
     sims_parameters: dict,
@@ -1170,30 +1196,9 @@ def make_tsz_and_baryonified_density(
         if not os.path.exists(tsz_path):
             print ('creating a tSZ map --')
             mask = (halos['M'] > 10**min_mass)
-    
-            halos_ = bfn.utils.HaloLightConeCatalog(
-                halos["ra"][mask], halos["dec"][mask], halos['M'][mask], halos["z"][mask], cosmo=cdict
-            )
-    
-            Gas = bfn.Profiles.Gas(**bpar)
-            DMB = bfn.Profiles.DarkMatterBaryon(**bpar, twohalo=0 * bfn.Profiles.TwoHalo(**bpar))
-            PRS = bfn.Profiles.Pressure(gas=Gas, darkmatterbaryon=DMB)
-            PRS = PRS * (1 - bfn.Profiles.Thermodynamic.NonThermalFrac(**bpar))
-            PRS = bfn.Profiles.ThermalSZ(PRS)
-            PRS = bfn.Profiles.misc.ComovingToPhysical(PRS, factor=-3)
-            Pix = bfn.utils.HealPixel(NSIDE=nside_maps)
-            PRS = bfn.utils.ConvolvedProfile(PRS, Pix)
-            PRS = bfn.utils.TabulatedProfile(PRS, cosmo_pyccl)
-    
-            zmin, zmax = float(halos["z"].min()), float(halos["z"].max())
-            PRS.setup_interpolator(
-                z_min=zmin, z_max=zmax, N_samples_z=10, z_linear_sampling=True,
-                R_min=1e-4, R_max=300, N_samples_R=2000, verbose=True
-            )
-    
-            shell = bfn.utils.LightconeShell(np.zeros(hp.nside2npix(nside_maps)), cosmo=cdict)
-            runner = bfn.Runners.PaintProfilesShell(halos_, shell, epsilon_max=bpar["epsilon_max"], model=PRS, verbose=True)
-            painted_shell = bfn.utils.SplitJoinParallel(runner, njobs=njobs).process()
+            painted_shell = paint_tsz(
+                halos["ra"][mask], halos["dec"][mask], halos['M'][mask], halos["z"][mask],
+                bpar, cosmo_pyccl, cdict, nside_maps, njobs=njobs)
             np.save(tsz_path, painted_shell)
 
             

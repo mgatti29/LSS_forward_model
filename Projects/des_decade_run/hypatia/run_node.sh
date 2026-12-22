@@ -25,13 +25,13 @@ set -euo pipefail
 unset SLURM_CPUS_PER_TASK OMP_NUM_THREADS OPENBLAS_NUM_THREADS MKL_NUM_THREADS NUMEXPR_MAX_THREADS
 suite="${1:?usage: run_node.sh SUITE MANIFEST}"
 manifest="${2:?usage: run_node.sh SUITE MANIFEST}"
-STAGE=${STAGE:?STAGE=prep|baryons|mocks}
+STAGE=${STAGE:?STAGE=prep|baryons|tsz|mocks}
 PART=${SLURM_JOB_PARTITION:-CORES40}
 CLASS=${CLASS:-lcdm}                 # cosmology class of the manifest (campaign.sh: its directory name)
 LFM=${LFM:-/share/lustre/mgatti/LSS_forward_model}
 source "$LFM/Projects/des_decade_run/hypatia/node_settings.sh"
 w=$(workers_for "$PART" "$STAGE" "$CLASS")
-case "$STAGE" in prep|baryons|mocks) ;; *) echo "unknown STAGE $STAGE"; exit 1 ;; esac
+case "$STAGE" in prep|baryons|tsz|mocks) ;; *) echo "unknown STAGE $STAGE"; exit 1 ;; esac
 # kappa_CMB (coshirex.py) imports ducc0, whose conda-forge build in lss_py is the x86-64-v4 (AVX-512) variant: on
 # SMP compute-0-12 (Xeon E7 v2, no AVX2/AVX-512) the import dies with SIGILL.  Every other node has AVX-512.
 if [[ $STAGE == baryons ]] && ! grep -q -m1 avx512f /proc/cpuinfo; then

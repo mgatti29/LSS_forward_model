@@ -1,0 +1,43 @@
+{
+  "name": "tsz_independent_v1",
+  "status": "approved 2026-12-21 (user): four free parameters and their ranges; no prior-predictive cut. Smoke test passed 2026-12-22: NSIDE 2048 vs 1024 C_yy agree within 1-2% (l 30-2000), all pixels finite and non-negative, <y>=1.13e-06 at fiducial (50M halos, runsW/run836, 1010s/map at NSIDE 2048 with 32 workers)",
+  "description": "Independent tSZ pressure painting for CMB-lensing foreground contamination. BaryonForge Schneider19 Gas + DarkMatterBaryon (no two-halo term) -> Pressure x (1 - f_nt) -> ThermalSZ, painted on FoF halos converted to M200c. Its parameters are independent of the weak-lensing baryonification (delta_b) parameters, which this model does not use or change.",
+  "validated_against": "nine FLAMINGO L1_m9 feedback variants: yy, y x WL, y x kappa_CMB with ~10% accuracy (l 128-2000); see docs",
+
+  "free_parameters": {
+    "log10_M_c":    {"prior": [12.5, 14.8], "fiducial": 14.129, "bf_key": "M_c",         "transform": "10**x", "units": "Msun (physical)"},
+    "theta_ej":     {"prior": [2.5, 8.0],   "fiducial": 2.5,    "bf_key": "theta_ej",    "transform": "x"},
+    "mu_theta_ej":  {"prior": [0.3, 1.0],   "fiducial": 0.727,  "bf_key": "mu_theta_ej", "transform": "x",
+                     "note": "MASS slope of theta_ej: theta_ej(M,z) = theta_ej (M/M_theta_ej)^mu_theta_ej (1+z)^nu_theta_ej. The redshift slope nu_theta_ej is fixed below."},
+    "log10_eta":    {"prior": [-1.5, -0.1], "fiducial": -0.17306, "bf_key": "eta",       "transform": "10**x",
+                     "note": "stellar-fraction slope; with the legacy A = 0.0164 it moves f_star(1e14 Msun) from 0.0003 to 0.027 (f_gas from 0.159 to 0.132). Not varied in the validated three-parameter fit: validation pending."}
+  },
+
+  "fixed_parameters": {
+    "epsilon_max": 20, "epsilon": 4.0, "theta_co": 0.224955349, "mu_beta": 2.48891747, "gamma": 1.28818074,
+    "delta": 14.9065432, "mu_theta_co": 0.0, "M_theta_ej": 5.0e13, "M_theta_co": 5.0e13, "M_gamma": 5.0e13,
+    "M_delta": 5.0e13, "eta_delta": 0.0719017485, "tau": -1.5, "tau_delta": 0, "A": 0.0163564154, "M1": 3.0e11,
+    "epsilon_h": 0.015, "a": 0.3, "n": 2.0, "p": 0.3, "q": 0.707, "cdelta": null, "cutoff": 1000, "proj_cutoff": 1000,
+    "nu_M_c": 0.0, "nu_theta_ej": -0.758487286,
+    "alpha_nt": 4.39217778e-05, "nu_nt": -1.4288859, "gamma_nt": 2.23266877
+  },
+  "fixed_parameters_source": "LSS_forward_model/Data/Baryonification_wl_tsz_flamingo_parameters.npy (legacy FLAMINGO WL+tSZ pressure fit), copied verbatim; the four free entries overwrite M_c, theta_ej, mu_theta_ej, eta",
+
+  "halos": {
+    "mass_input": "FoF mass, physical Msun (PKDGRAV lightcone catalogue)",
+    "mass_used": "M200c from LSS_forward_model.halos.build_fof_to_m200c_interpolator with the simulation's own cosmology (Ishiyama21 concentration)",
+    "log10_M_fof_min": 13.0,
+    "z_max": 1.5
+  },
+  "map": {"nside": 2048, "pixel_kernel": "HealPixel(NSIDE) convolution (map carries the HEALPix pixel window)", "units": "Compton y, dimensionless", "noise": "none", "sky": "full sky"},
+
+  "prior_predictive_cut": {
+    "recommended": false,
+    "enabled": false,
+    "decision": "not imposed (user 2026-12-21): the aim is a flexible foreground model; validation is the impact on cosmological inference",
+    "statistic": "emulated mean of C_yy(model)/C_yy(FLAMINGO Fiducial) over 11 log bins, l 128-2000, at FLAMINGO cosmology",
+    "accept_range": [0.5, 2.0],
+    "reason": "uniform draws from the box give yy from 0.09x to 4.2x FLAMINGO; only ~1/3 fall within x/1.5 of the FLAMINGO envelope. The cut keeps the degenerate valley the simulations occupy: the nine FLAMINGO variants span 0.85-1.3x at l 128-2000; Agora and WebSky are roughly 0.5-1.0x (z < 1.5 FLAMINGO is 1.3-1.6x Agora; different cosmologies and platforms).",
+    "emulator": "cmblensforge/tsz/data/yy_emulator_training_v1.npz (3-D GP; eta handled by an approximate f_gas^2 rescaling)"
+  }
+}

@@ -23,6 +23,9 @@ workers_for() {
         SMP:baryons)     echo 5 ;;
         SMP:mocks)       # compute-0-13 (80 cores): 18; compute-0-12 (60 cores): 16 (2,010 s/sim vs 2,179 at 12; 956 GB)
                          (( $(nproc --all) >= 80 )) && echo 18 || echo 16 ;;
+        CORES64:tsz)     echo 4 ;;
+        SMP:tsz)         echo 8 ;;
+        *:tsz)           echo 3 ;;
         *:prep)          echo 3 ;;
         *:baryons)       echo 1 ;;
         *:mocks)         echo 3 ;;

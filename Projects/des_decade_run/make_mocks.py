@@ -3,7 +3,7 @@
 
 One call processes one simulation directory:
 
-Three stages (--stage prep | baryons | mocks, or all), each restartable (STAGE_done.json):
+Four stages (--stage prep | baryons | tsz | mocks, or all), each restartable (STAGE_done.json):
 
 1. prep: IA halo lightcone halo_catalog_ia.parquet (z < 2, M > 1e12 Msun, halo shapes).  On Hypatia the FoF files
    are first extracted from the run's FoF tarball (only the steps with z < 2) and deleted afterwards (--fof-tar,
@@ -13,7 +13,10 @@ Three stages (--stage prep | baryons | mocks, or all), each restartable (STAGE_d
    files are one seeded lognormal realisation per simulation, shared by the draws), then kappa_CMB (NSIDE 2048,
    ell <= 4096, noiseless, full sky, simulation frame -- apply the mock rotation when cutting a footprint):
    kappa_cmb_2048_{dmo,b0,b1}.npy (maps.make_kappa_cmb).
-3. mocks: for every baryon realisation b, lensing fields; for every rotation r:
+3. tsz: two independent full-sky Compton-y maps (tsz_y_2048_{b}.npy, float32) per baryon draw, with four
+   independently sampled pressure parameters (sys_baryo_tsz_{b}.npy). Halos FoF > 1e13 Msun, z < 1.5,
+   converted FoF -> M200c. Independent of delta_b and WL mocks.
+4. mocks: for every baryon realisation b, lensing fields; for every rotation r:
      * nuisance draws, shared by the IA models (nuisance_b{b}_r{r}.npy): per sample n(z)/m (row of the paired
        realisations for mdet and BFD, Gaussian dz/m for DECADE), SC v2 bias per bin + slope, noise seeds;
      * IA draw per model (IA_params_{model}_b{b}_r{r}.npy), shared by the four samples.  Halo model: population
@@ -36,7 +39,7 @@ status ('current'/'legacy') is recorded in every mock, in kappa_cmb_2048_meta.js
 Seeds are stable hashes of (simulation id, purpose, b, r, sample), so a re-run reproduces every draw.
 
 usage: make_mocks.py SIM [--out DIR | --out-root DIR] [--models halo nla] [--samples DESY6 BFD NGC SGC]
-                         [--baryons 0 1] [--rots 0 1 2 3] [--stage all|prep|baryons|mocks] [--halo-catalog PATH]
+                         [--baryons 0 1] [--rots 0 1 2 3] [--stage all|prep|baryons|tsz|mocks] [--halo-catalog PATH]
                          [--fof-tar PATH] [--lightcone-tar PATH] [--no-kappa-cmb] [--cleanup]
                          [--sc-prescription production|historical] [--[no-]decade-fd-mask] [--sc-noise-norm ...]
                          [--sc-priors ...]
@@ -87,7 +90,8 @@ from LSS_forward_model.lensing import make_WL_sample                            
 from LSS_forward_model.maps import (apply_nz_shifts_and_build_shells, build_shells,    # noqa: E402
                                     compute_lensing_fields, convert_to_pix_coord, draw_params_from_specs,
                                     rotate_and_rebin, fork_pool, baryonify_density_shells, load_or_save_updated_params,
-                                    make_kappa_cmb)
+                                    make_kappa_cmb, paint_tsz, baryonforge_cosmology)
+from LSS_forward_model.halos import build_fof_to_m200c_interpolator                    # noqa: E402
 from LSS_forward_model.source_clustering import (fracdet_map, load_SC_calibration, load_sc_removal,  # noqa: E402
                                                 sc_removal_attach)
 import footprint_cut                                                                    # noqa: E402
@@ -108,6 +112,9 @@ STAGE = Path(os.environ.get('DES_DECADE_INPUTS', '/global/cfs/cdirs/m5099/des_de
 BARYONS = {'enabled': True, 'max_z_halo_catalog': 1, 'mass_cut': 13.0, 'do_tSZ': False,
            'base_params_path': str(PACKAGE/'Data'/'Baryonification_default_parameters.npy')}
 BARYON_PRIORS = {'M_c': (12.5, 15.5, 'log10'), 'theta_ej': (3.0, 10.0, 'lin'), 'eta': (-2.0, -0.1, 'log10')}
+TSZ = {'z_max': 1.5, 'log10_M_fof_min': 13.0, 'nside': 2048,
+       'base_params_path': str(PACKAGE/'Data'/'tsz_independent_v1_base.npy')}
+TSZ_PRIORS = {'M_c': (12.5, 14.8, 'log10'), 'theta_ej': (2.5, 8.0, 'lin'), 'mu_theta_ej': (0.3, 1.0, 'lin'), 'eta': (-1.5, -0.1, 'log10')}
 MAX_REJECTIONS = 50
 FOOTPRINT_NSIDE, FOOTPRINT_RINGS = 32, 2        # IA hosts populated in the rotated footprint + ~3.7 deg margin
 NPROC = len(os.sched_getaffinity(0))           # cores of this task (set by --nproc)
@@ -826,6 +833,44 @@ def make_baryons(sim, out, args, sims_parameters, cosmo_bundle, shells_info, she
         subprocess.run(['rm', '-rf', str(lc_dir)], check=False)
 
 
+def make_tsz(sim, out, args, sims_parameters, cosmo_bundle, sim_id, halo_catalog, timings):
+    """tSZ stage: paint two independent Compton-y maps (one per baryon draw) using the IA halo catalogue."""
+    nside = TSZ['nside']
+    maps_done = all((out / f'tsz_y_{nside}_{b}.npy').exists() for b in args.baryons)
+    if maps_done:
+        return
+    t0 = time.time()
+    require_current_halo_catalog(halo_catalog, 'IA halo lightcone')
+    halos = load_halo_catalog(str(halo_catalog), cosmo_bundle['colossus_params'], sims_parameters,
+                              TSZ['log10_M_fof_min'], no_calib=True)
+    halos = {k: v[halos['z'] < TSZ['z_max']] for k, v in halos.items()}
+    from colossus.cosmology import cosmology as cc
+    cc.addCosmology('tsz_sim', cosmo_bundle['colossus_params'])
+    cc.setCosmology('tsz_sim')
+    interp = build_fof_to_m200c_interpolator(sims_parameters, cc)
+    M200c = interp(np.column_stack([np.log10(halos['M']), halos['z']]))
+    cosmo_ccl, cdict = baryonforge_cosmology(cosmo_bundle['cosmo_pyccl'], sims_parameters)
+    timings['fof_to_m200c'] = time.time() - t0
+    for b in args.baryons:
+        f = out / f'tsz_y_{nside}_{b}.npy'
+        if f.exists():
+            continue
+        np.random.seed(stable_seed(sim_id, 'tsz', b))
+        values = draw_params_from_specs(TSZ_PRIORS)
+        bpar = load_or_save_updated_params(str(out) + '/', TSZ['base_params_path'], f'sys_baryo_tsz_{b}.npy',
+                                           values, overwrite=True)[0]
+        log(f'tSZ draw {b}:', {k: float(v) for k, v in values.items()})
+        t1 = time.time()
+        y_map, n_halos = paint_tsz(halos['ra'], halos['dec'], M200c, halos['z'],
+                                   bpar, cosmo_ccl, cdict, nside, njobs=min(NPROC, 128))
+        np.save(f, y_map.astype(np.float32))
+        timings[f'paint_b{b}'] = time.time() - t1
+        log(f'tSZ draw {b}: {n_halos} halos, <y> = {y_map.mean():.3e}, {time.time() - t1:.0f} s')
+    del halos, M200c
+    timings['total'] = time.time() - t0
+    log(f'tSZ done in {time.time() - t0:.0f} s')
+
+
 def stage_done(out, name, sim, sim_id, timings):
     (out/f'{name}_done.json').write_text(json.dumps(dict(sim=str(sim), sim_id=sim_id, timings=timings,
                                                           maxrss_gb=maxrss_gb(), git=git_hash(),
@@ -842,7 +887,7 @@ def process_sim(sim, args, samples, out=None, sim_id=None):
     out.mkdir(parents=True, exist_ok=True)
     sim_id = sim_id or f'{sim.parent.name}/{sim.name}'
     LOG_TAG[0] = sim_id
-    stages = ['prep', 'baryons', 'mocks'] if args.stage == 'all' else [args.stage]
+    stages = ['prep', 'baryons', 'tsz', 'mocks'] if args.stage == 'all' else [args.stage]
     stages = [s for s in stages if not (out/f'{s}_done.json').exists()]
     if not stages:
         log(f'{args.stage} already done')
@@ -881,6 +926,12 @@ def process_sim(sim, args, samples, out=None, sim_id=None):
         make_baryons(sim, out, sim_args, sims_parameters, cosmo_bundle, shells_info, shells, steps, sim_id,
                      halo_catalog, timings)
         stage_done(out, 'baryons', sim, sim_id, timings)
+    if 'tsz' in stages:
+        if not halo_catalog.exists():
+            raise FileNotFoundError(f'{halo_catalog} missing: run --stage prep first')
+        timings = {}
+        make_tsz(sim, out, sim_args, sims_parameters, cosmo_bundle, sim_id, halo_catalog, timings)
+        stage_done(out, 'tsz', sim, sim_id, timings)
     if 'mocks' not in stages:
         return
     if 'halo' in args.models:
@@ -1078,7 +1129,7 @@ def process_sim(sim, args, samples, out=None, sim_id=None):
     if bad:
         raise RuntimeError(f'{len(bad)} mocks failed the final check (removed, rerun to redo them): ' + '; '.join(bad[:4]))
     log(f'checked {n_checked} mocks' + (f' (expected {expected})' if expected is not None else ''))
-    if args.cleanup and args.halo_catalog is None and halo_catalog.exists():
+    if args.cleanup and args.halo_catalog is None and halo_catalog.exists() and (out/'tsz_done.json').exists():
         halo_catalog.unlink()
     timings['total'] = time.time() - t_mocks
     done = dict(sim=str(sim), sim_id=sim_id, models=args.models, samples=args.samples, baryons=args.baryons,
@@ -1124,7 +1175,7 @@ def main():
     ap.add_argument('--manifest', type=Path, help='file with one simulation directory per line (added to SIMS)')
     ap.add_argument('--workers', type=int, default=1,
                     help='simulations processed concurrently (forked workers sharing the catalogues)')
-    ap.add_argument('--stage', choices=['all', 'prep', 'baryons', 'mocks'], default='all',
+    ap.add_argument('--stage', choices=['all', 'prep', 'baryons', 'tsz', 'mocks'], default='all',
                     help='prep: IA halo lightcone; baryons: baryonified density (both draws) + kappa_CMB; '
                          'mocks: shear mocks; all: the three in turn')
     ap.add_argument('--out', type=Path, help='output directory (default: the simulation directory; one SIM only)')
