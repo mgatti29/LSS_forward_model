@@ -1,0 +1,16 @@
+
+# cg_aux_v1 tSZ stage driver (tsz/cg_tsz_cron.py), every 30 min at :15/:45 (offset from the generation cron at :00/:30).
+# NOT INSTALLED.  Install by APPENDING this block to the existing scrontab (the generation entry stays byte-identical):
+#   scrontab -l > /pscratch/sd/m/mgatti/cosmogrid_aux/v1_campaign/scrontab_before_tsz.txt
+#   cat /pscratch/sd/m/mgatti/cosmogrid_aux/v1_campaign/scrontab_before_tsz.txt \
+#       /global/u2/m/mgatti/LSS_forward_model/Projects/cosmogrid_aux/tsz/cg_tsz.scrontab > /tmp/scrontab_with_tsz.txt
+#   scrontab /tmp/scrontab_with_tsz.txt && scrontab -l | diff - /tmp/scrontab_with_tsz.txt
+# pause:  touch /pscratch/sd/m/mgatti/cosmogrid_aux/v1_campaign/STOP_TSZ   (the campaign STOP pauses it too)
+# remove: restore scrontab_before_tsz.txt with `scrontab <file>`      log: v1_campaign/tsz_cron.log
+#SCRON -A m5099
+#SCRON -q cron
+#SCRON -t 00:10:00
+#SCRON -J cgaux_tsz_cron
+#SCRON -o /pscratch/sd/m/mgatti/cosmogrid_aux/v1_campaign/logs/tsz_cron_slurm.out
+#SCRON --open-mode=append
+15,45 * * * * PYTHONNOUSERSITE=1 /global/cfs/cdirs/m5099/env/pyccl_env/bin/python /global/u2/m/mgatti/LSS_forward_model/Projects/cosmogrid_aux/tsz/cg_tsz_cron.py
