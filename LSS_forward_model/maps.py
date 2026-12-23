@@ -934,13 +934,15 @@ class NeutrinoLensingSource:
                      f_nu(a) = rho_nu(a) a^3/rho_crit,0 from the CLASS file over the CAMB omegam of the prefactor.
                      The nu term is added only to the shells in `nu_shells` (shells with simulation particles) and
                      only where the shell is not identically zero (empty lightcone shells beyond the replicas).
+                     nu_isolate (default): the reconstruction runs in a fresh subprocess, so no OpenMP / thread pool
+                     state is left in a process that forks worker pools later (libgomp is not fork-safe).
     Only the lensing source changes: distances, the shell windows, IA tidal fields, source clustering and the
     cosmological labels are untouched.  `skip` lists shell indices passed through unchanged (fields that already
     represent total matter).  Baryonified delta_b shells are cold matter: the nu term is added after baryonification.
     """
 
     def __init__(self, camb_pars, shells, mode='omega_m', nside=None, tol=1e-5, skip=(), sim=None, shell_steps=None,
-                 nu_shells=None, nu_grid=256, nu_nside=256, nu_dr=4.0):
+                 nu_shells=None, nu_grid=256, nu_nside=256, nu_dr=4.0, nu_isolate=True):
         if mode not in NU_LENSING_MODES:
             raise ValueError(f'nu lensing mode must be one of {NU_LENSING_MODES}, not {mode!r}')
         self.mode, self.skip, self.tol = mode, set(int(i) for i in skip), tol
@@ -983,7 +985,8 @@ class NeutrinoLensingSource:
                          if int(i) not in self.skip)
             self.nu_step = {i: int(shell_steps[i]) for i in use}
             self.recon = LinearNeutrinoLightcone(sim, sorted(set(self.nu_step.values())), grid=nu_grid,
-                                                 nside=nu_nside, dr=nu_dr, omega_m_norm=self.omega_m)
+                                                 nside=nu_nside, dr=nu_dr, omega_m_norm=self.omega_m,
+                                                 isolate=nu_isolate)
             self.f_cb = self.recon.f_cb                 # CLASS Omega_cdm+b / CAMB omegam (differs from 1 - f_nu,CAMB
             self.f_nu = 1. - self.f_cb                  # by <= 2e-5 relative on the pilot runs)
             recon_meta = self.recon.meta

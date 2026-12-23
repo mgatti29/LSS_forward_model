@@ -273,7 +273,13 @@ class LinearNeutrinoLightcone:
         None: the CLASS total Omega_cdm+b + sum Omega_ncdm.
     """
 
-    def __init__(self, sim, steps, grid=256, nside=256, dr=4.0, omega_m_norm=None, species='ncdm'):
+    def __init__(self, sim, steps, grid=256, nside=256, dr=4.0, omega_m_norm=None, species='ncdm', isolate=False):
+        """isolate=True: compute in a fresh `python -m LSS_forward_model.nu_reconstruction` subprocess (exchange through
+        a temporary .npz) so that the OpenMP / numba / pocketfft thread pools of the reconstruction never live in the
+        calling process: make_mocks forks worker pools afterwards (fork after OpenMP deadlocks libgomp)."""
+        if isolate:
+            self._from_subprocess(sim, steps, grid, nside, dr, omega_m_norm, species)
+            return
         import healpy as hp
         t_all = time.time()
         sim = Path(sim)
@@ -340,3 +346,47 @@ class LinearNeutrinoLightcone:
             if st in self.alm:
                 out += (w*self.f_nu[st])*self.alm[st]
         return out
+
+    def _from_subprocess(self, sim, steps, grid, nside, dr, omega_m_norm, species):
+        import json, sys, tempfile
+        t0 = time.time()
+        with tempfile.TemporaryDirectory(prefix='nurec_') as tmp:
+            out = Path(tmp)/'rec.npz'
+            cmd = [sys.executable, '-m', 'LSS_forward_model.nu_reconstruction', str(sim), str(out), '--steps',
+                   ','.join(str(int(s)) for s in steps), '--grid', str(grid), '--nside', str(nside), '--dr', str(dr),
+                   '--species', species] + ([] if omega_m_norm is None else ['--omega-m-norm', repr(float(omega_m_norm))])
+            env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1]) +
+                       (os.pathsep + os.environ['PYTHONPATH'] if os.environ.get('PYTHONPATH') else ''))
+            subprocess.run(cmd, check=True, env=env)
+            z = np.load(out)
+            meta = json.loads(str(z['meta']))
+            self.alm = {int(st): z[f'alm_{int(st)}'] for st in meta['steps']}
+        self.meta = meta
+        self.steps = [int(s) for s in meta['steps']]
+        self.f_nu = {int(k): float(v) for k, v in meta['f_nu'].items()}
+        for k in ('seed', 'bFixed', 'fPhase', 'box', 'ic_ngrid', 'class_file', 'omega_cb', 'omega_m_class', 'omega_m_norm',
+                  'f_cb', 'grid', 'nside', 'dr', 'lmax', 'species'):
+            setattr(self, k, meta[k])
+        self.omega_ncdm = meta['ncdm']
+        self.timing = dict(meta['timing'], subprocess_wall=time.time() - t0)
+        self.meta['timing'] = self.timing
+
+
+def _main():
+    import argparse, json, resource
+    ap = argparse.ArgumentParser(description='reconstruct the linear-nu lightcone of a CLASS-mode run into an .npz')
+    ap.add_argument('sim'); ap.add_argument('out')
+    ap.add_argument('--steps', required=True); ap.add_argument('--grid', type=int, default=256)
+    ap.add_argument('--nside', type=int, default=256); ap.add_argument('--dr', type=float, default=4.0)
+    ap.add_argument('--species', default='ncdm'); ap.add_argument('--omega-m-norm', type=float)
+    a = ap.parse_args()
+    rec = LinearNeutrinoLightcone(a.sim, [int(s) for s in a.steps.split(',')], a.grid, a.nside, a.dr, a.omega_m_norm,
+                                  a.species)
+    meta = dict(rec.meta, maxrss_gb=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/2**20)
+    rec.timing['maxrss_gb'] = meta['maxrss_gb']
+    meta['timing'] = rec.timing
+    np.savez(a.out, meta=json.dumps(meta, default=float), **{f'alm_{st}': v for st, v in rec.alm.items()})
+
+
+if __name__ == '__main__':
+    _main()
