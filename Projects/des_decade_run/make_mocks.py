@@ -89,6 +89,7 @@ from LSS_forward_model.halos import load_halo_catalog, save_halocatalog         
 from LSS_forward_model.lensing import make_WL_sample                                   # noqa: E402
 from LSS_forward_model.maps import (apply_nz_shifts_and_build_shells, build_shells,    # noqa: E402
                                     compute_lensing_fields, convert_to_pix_coord, draw_params_from_specs,
+                                    NeutrinoLensingSource,
                                     rotate_and_rebin, fork_pool, baryonify_density_shells, load_or_save_updated_params,
                                     make_kappa_cmb, paint_tsz, baryonforge_cosmology)
 from LSS_forward_model.halos import build_fof_to_m200c_interpolator                    # noqa: E402
@@ -121,6 +122,8 @@ NPROC = len(os.sched_getaffinity(0))           # cores of this task (set by --np
 BARYON_PROCS = 32                               # baryonification processes per simulation (~5 GB each)
 FLOAT32 = {'outputs'}                           # --float32: arrays stored in single precision (precision study)
 SAVE_EXTRA = set()                              # --save-extra: noiseless (g1_map, g2_map), noise (e1n, e2n)
+PARTITION_METHOD = 'nnls'                       # --partition-method: glass.shells.partition method (test option)
+NU_LENSING = 'omega_m'                          # --nu-lensing: lensing source of the cb shells (test option)
 
 
 LOG_TAG = ['']                                  # simulation being processed (several per process with --workers)
@@ -367,7 +370,8 @@ def bias_sc_box(name, ntomo):
 def shells_for(sample, nuisance, shells_info):
     z, nz = sample.nz(nuisance)
     nz_shifted, shells, steps, zeff, ngal = apply_nz_shifts_and_build_shells(
-        z_rebinned=z, nz_all=nz, dz_values=nuisance['dz'], shells_info=shells_info)
+        z_rebinned=z, nz_all=nz, dz_values=nuisance['dz'], shells_info=shells_info,
+        partition_method=PARTITION_METHOD)
     return z, np.asarray(nz_shifted), np.asarray(zeff), np.asarray(ngal)
 
 
@@ -944,6 +948,9 @@ def process_sim(sim, args, samples, out=None, sim_id=None):
     t_mocks = time.time()
     scn = args.sc_signature['sc_noise_norm']             # SC noise normalisation of the prescription (None: historical)
     provenance = dict(sim_id=sim_id, git=git_hash(), float32=sorted(FLOAT32), save_extra=sorted(SAVE_EXTRA))
+    nu_source = NeutrinoLensingSource(cosmo_bundle['pars_camb'], shells, mode=NU_LENSING, nside=NSIDE)
+    if PARTITION_METHOD != 'nnls' or NU_LENSING != 'omega_m':        # test options: recorded only when not default
+        provenance.update(partition_method=PARTITION_METHOD, nu_lensing=nu_source.meta)
 
     halo_ia, halo_params, rejections = {}, {}, {}
     for b in args.baryons:
@@ -985,7 +992,7 @@ def process_sim(sim, args, samples, out=None, sim_id=None):
         need_ia_shear = 'nla' in args.models
         fields = compute_lensing_fields(density, shells, cosmo_bundle['pars_camb'], NSIDE,
                                         do_kappa=False, do_shear=True, do_IA=need_ia_shear,
-                                        dtype=np.float32 if 'fields' in FLOAT32 else None)
+                                        dtype=np.float32 if 'fields' in FLOAT32 else None, nu_lensing=nu_source)
         fields['density'] = density
         timings[f'lensing_fields_b{b}'] = time.time() - t0
         log(f'baryon draw {b}: lensing fields in {time.time() - t0:.0f} s')
@@ -1223,6 +1230,12 @@ def main():
                     help='research override of the SC noise normalisation of the prescription (calibrated is invalid '
                          'for BFD count).  Use a separate --out.')
     ap.add_argument('--sc-priors', type=Path, help='research override of the SC prior / product config')
+    ap.add_argument('--partition-method', choices=['nnls', 'restrict'], default='nnls',
+                    help='TEST OPTION: glass.shells.partition method of the shell weights (lensing, SC, IA). '
+                         'Default nnls = production.  Use a separate --out-root.')
+    ap.add_argument('--nu-lensing', choices=['omega_m', 'cb', 'cb_linnu'], default='omega_m',
+                    help='TEST OPTION: lensing source of the cb density shells (maps.NeutrinoLensingSource). '
+                         'Default omega_m = production.  Use a separate --out-root.')
     args = ap.parse_args()
     global SC_CFG
     SC_CFG = json.loads((args.sc_priors or CONFIG/SC_CONFIGS[args.sc_prescription]).read_text())
@@ -1231,8 +1244,13 @@ def main():
     args.sc_signature = dict(prescription=SC_CFG.get('prescription', 'custom'), sc_noise_norm=sc_noise_norm,
                              decade_fd_mask=bool(use_fd_mask), sc_config=SC_CFG)
 
-    global NPROC, FLOAT32, SAVE_EXTRA
+    global NPROC, FLOAT32, SAVE_EXTRA, PARTITION_METHOD, NU_LENSING
     FLOAT32, SAVE_EXTRA = set(args.float32), set(args.save_extra)
+    PARTITION_METHOD, NU_LENSING = args.partition_method, args.nu_lensing
+    if (PARTITION_METHOD, NU_LENSING) != ('nnls', 'omega_m') and not (args.out or args.out_root):
+        ap.error('--partition-method/--nu-lensing test options need --out or --out-root (never write into the sims)')
+    if NU_LENSING != 'omega_m' and not args.no_kappa_cmb:
+        ap.error('--nu-lensing is not implemented for kappa_CMB yet: add --no-kappa-cmb')
     log('package', git_hash())          # fixed at start (forked workers inherit it)
     sims = list(args.sims)
     if args.manifest:

@@ -417,6 +417,7 @@ def apply_nz_shifts_and_build_shells(
     shells_info,
     renorm="source",
     samples_per_shell=100,
+    partition_method="nnls",
 ):
     """
     Apply redshift shifts to pre-rebinned n(z) arrays, normalize them,
@@ -437,6 +438,10 @@ def apply_nz_shifts_and_build_shells(
         Passed to shift_nz(); controls normalization mode.
     samples_per_shell : int, optional
         Number of samples per shell when building the windows.
+    partition_method : str, optional
+        `method` of glass.shells.partition: "nnls" (default, historical production) or "restrict" (each shell
+        weight = the integral of the shifted n(z) over that shell's top-hat window; exact for the
+        non-overlapping unit-weight windows built here, zero weight outside the n(z) support).
 
     Returns
     -------
@@ -464,6 +469,7 @@ def apply_nz_shifts_and_build_shells(
         redshift=z_rebinned,
         nz=nz_shifted,
         samples_per_shell=samples_per_shell,
+        partition_method=partition_method,
     )
 
     return nz_shifted, shells, steps, zeff, ngal_glass
@@ -725,6 +731,7 @@ def build_shell_windows_and_partitions(
     redshift: np.ndarray,
     nz: np.ndarray,
     samples_per_shell: int = 100,
+    partition_method: str = "nnls",
 ) -> Tuple[List[glass.shells.RadialWindow], np.ndarray, np.ndarray, np.ndarray]:
     """
     Construct GLASS radial windows for each simulation shell and compute
@@ -775,7 +782,9 @@ def build_shell_windows_and_partitions(
     zeff_array = np.asarray(zeff_list, dtype=float)
 
     # Partition n(z) into the shell windows: shape (Ntomo, Nshell)
-    ngal_glass = np.array([glass.shells.partition(redshift, nz_i, shells)
+    if partition_method not in ("nnls", "restrict"):
+        raise ValueError(f"partition_method must be 'nnls' or 'restrict', not {partition_method!r}")
+    ngal_glass = np.array([glass.shells.partition(redshift, nz_i, shells, method=partition_method)
                            for nz_i in nz], dtype=float)
 
     return shells, steps, zeff_array, ngal_glass
@@ -902,6 +911,76 @@ def make_TT_from_delta(IA_array, delta_array, delta_chi=1.,clip = True):
     return np.array(TT_array)
 
     
+NU_LENSING_MODES = ('omega_m', 'cb', 'cb_linnu')
+
+
+class NeutrinoLensingSource:
+    """Lensing source of the cold-matter (cdm+b) density shells of a PKDGRAV run with linear massive neutrinos.
+
+    GLASS normalises the convergence with 3/2 Omega_m (CAMB omegam, which includes massive neutrinos) and is linear in
+    delta, so the physical source Omega_cb delta_cb + Omega_nu delta_nu is obtained by lensing
+        delta_lens = f_cb delta_cb + f_nu delta_nu,        f_cb = Omega_cb/Omega_m, f_nu = Omega_nu/Omega_m.
+    mode
+        'omega_m'  : delta_lens = delta_cb (historical production; kappa C_l high by ~(Omega_m/Omega_cb)^2).
+        'cb'       : delta_lens = f_cb delta_cb (cold-matter-only projection; equivalent to an Omega_m0 = Omega_cb
+                     prefactor with the full expansion history, as in glass.ext.pkdgrav).
+        'cb_linnu' : delta_lens = f_cb delta_cb + f_nu R(k, z_eff) delta_cb, with R = P_cb,nu / P_cb,cb the linear
+                     CAMB ratio at k = (l + 1/2)/chi(z_eff), applied per shell in harmonic space up to the multipole
+                     beyond which f_nu |R| < tol.
+    Only the lensing source changes: distances, the shell windows, IA tidal fields, source clustering and the
+    cosmological labels are untouched.  `skip` lists shell indices passed through unchanged (fields that already
+    represent total matter).
+    """
+
+    def __init__(self, camb_pars, shells, mode='omega_m', nside=None, tol=1e-5, skip=()):
+        if mode not in NU_LENSING_MODES:
+            raise ValueError(f'nu lensing mode must be one of {NU_LENSING_MODES}, not {mode!r}')
+        self.mode, self.skip, self.tol = mode, set(int(i) for i in skip), tol
+        h2 = (camb_pars.H0/100.)**2
+        self.omega_m = float(camb_pars.omegam)
+        self.omega_nu = float(camb_pars.omnuh2)/h2
+        self.f_nu = self.omega_nu/self.omega_m
+        self.f_cb = 1. - self.f_nu
+        self.lmax, self.R = {}, {}
+        if mode == 'cb_linnu' and self.f_nu > 0:
+            import camb
+            if nside is None:
+                raise ValueError("mode 'cb_linnu' needs nside")
+            lmax_all = 3*nside - 1
+            zeff = np.array([float(s.zeff) for s in shells])
+            p = copy.deepcopy(camb_pars)
+            p.NonLinear = camb.model.NonLinear_none
+            kw = dict(nonlinear=False, hubble_units=False, k_hunit=False, kmax=50., zmax=float(zeff.max()) + 0.5,
+                      log_interp=False)
+            pcn = camb.get_matter_power_interpolator(p, var1='delta_nonu', var2='delta_nu', **kw)
+            pcc = camb.get_matter_power_interpolator(p, var1='delta_nonu', var2='delta_nonu', **kw)
+            chi = camb.get_background(p).comoving_radial_distance(zeff)
+            ell = np.arange(lmax_all + 1)
+            for i, (z, c) in enumerate(zip(zeff, chi)):
+                if i in self.skip:
+                    continue
+                k = np.clip((ell + 0.5)/c, 1e-5, 50.)
+                R = pcn.P(z, k)/pcc.P(z, k)
+                big = np.nonzero(self.f_nu*np.abs(R) >= tol)[0]
+                if big.size:
+                    self.lmax[i] = int(big[-1])
+                    self.R[i] = R[:self.lmax[i] + 1]
+        self.meta = dict(mode=mode, f_cb=self.f_cb, f_nu=self.f_nu, omega_m=self.omega_m, omega_nu=self.omega_nu,
+                         tol=tol, skip=sorted(self.skip), lmax_nu={int(i): v for i, v in self.lmax.items()})
+
+    def __call__(self, i, delta):
+        """Lensing source of shell i (index into `shells`) from its delta_cb map (float64 RING map)."""
+        if self.mode == 'omega_m' or i in self.skip:
+            return delta
+        out = self.f_cb*np.asarray(delta, dtype=np.float64)
+        if self.mode == 'cb_linnu' and i in self.R:
+            nside = hp.npix2nside(out.size)
+            lmax = self.lmax[i]
+            alm = hp.map2alm(np.asarray(delta, dtype=np.float64), lmax=lmax, iter=0, use_pixel_weights=False)
+            out += self.f_nu*hp.alm2map(hp.almxfl(alm, self.R[i]), nside, lmax=lmax)
+        return out
+
+
 def iter_lensing_fields(density, shells, camb_pars, nside_maps, *,
                         do_shear=True, lmax=None, shear_planes=None):
     """Stream the same GLASS lensing planes used by compute_lensing_fields.
@@ -929,7 +1008,7 @@ def iter_lensing_fields(density, shells, camb_pars, nside_maps, *,
 
 
 def compute_lensing_fields(density, shells, camb_pars, nside_maps, *,
-                           do_kappa=True, do_shear=True, do_IA=False, dtype=None):
+                           do_kappa=True, do_shear=True, do_IA=False, dtype=None, nu_lensing=None):
     """
     Compute kappa, shear, and/or intrinsic-alignment shear fields
     from a set of density shells using glass.lensing.
@@ -950,6 +1029,9 @@ def compute_lensing_fields(density, shells, camb_pars, nside_maps, *,
         Storage precision of the returned fields (np.float32: kappa float32, shear complex64).  None (default):
         that of the computation.  The computation is the same either way (the multi-plane convergence accumulates
         in the dtype of `density`, the spin-2 transforms in double precision); only the stored shells are rounded.
+    nu_lensing : NeutrinoLensingSource or None
+        Lensing source of each shell (kappa and shear only; the IA tidal field keeps `density`).  None or mode
+        'omega_m': historical production (bit-identical).
 
     Returns
     -------
@@ -968,7 +1050,11 @@ def compute_lensing_fields(density, shells, camb_pars, nside_maps, *,
         conv = glass.lensing.MultiPlaneConvergence(cosmo)
 
         for ss in frogress.bar(range(len(density))):
-            conv.add_window(density[ss], shells[ss])
+            if nu_lensing is None or nu_lensing.mode == 'omega_m':
+                conv.add_window(density[ss], shells[ss])
+            else:
+                conv.add_window(nu_lensing(ss, density[ss]).astype(np.asarray(density[ss]).dtype, copy=False),
+                                shells[ss])
             kappa = copy.deepcopy(conv.kappa)
 
             if do_kappa:
