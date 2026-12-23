@@ -329,3 +329,31 @@ def test_mocks_config_metadata(tmp_path):
     with pytest.raises(SystemExit):                                    # legacy mocks + new configuration
         mm.check_mocks_config(legacy, cfg)
     mm.check_mocks_config(legacy, dict(cfg, partition_method='nnls', nu_lensing='omega_m'))
+
+
+def test_nu_shell_basis_follows_delta_b(tmp_path, monkeypatch):
+    """Exact-nu vs linear-response shells follow what delta_b was built from (side-car), not only the particle
+    files present at mocks time; mismatches and unrecorded legacy delta_b are flagged."""
+    mm = _make_mocks_module()
+    monkeypatch.setattr(mm, 'kappa_steps', lambda shells, steps: [int(s) for s in steps[:2]])
+    steps = [100, 90, 80, 70]                      # shell order (low to high redshift)
+    sim, out = tmp_path/'sim', tmp_path/'out'
+    sim.mkdir(), out.mkdir()
+    # 3. no particle files, no side-car: native kappa_steps
+    idx, how, warn = mm.particle_shells(sim, out, None, steps)
+    assert idx == [0, 1] and 'kappa_steps' in how and warn is None
+    # 2. legacy delta_b, particle files present: used, with a warning
+    for s in (100, 90, 80):
+        (sim/f'run.{s:05d}.lightcone.npy').write_bytes(b'')
+    idx, how, warn = mm.particle_shells(sim, out, None, steps)
+    assert idx == [0, 1, 2] and 'not recorded' in warn
+    # 1. side-car: delta_b built with step 80 lognormal (file appeared later) -> linear response there, warned
+    (out/f'delta_b_{mm.NSIDE}_shells.json').write_text(json.dumps(dict(lognormal_steps=[80, 70])))
+    idx, how, warn = mm.particle_shells(sim, out, None, steps)
+    assert idx == [0, 1] and 'shells.json' in how and '[80]' in warn
+    # side-car consistent with the files: no warning; files deleted later (cleanup): side-car still decides
+    (sim/'run.00080.lightcone.npy').unlink()
+    assert mm.particle_shells(sim, out, None, steps) == ([0, 1], how, None)
+    for s in (100, 90):
+        (sim/f'run.{s:05d}.lightcone.npy').unlink()
+    assert mm.particle_shells(sim, out, None, steps)[:2] == ([0, 1], how)

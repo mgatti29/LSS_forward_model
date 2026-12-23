@@ -1508,7 +1508,8 @@ def baryonify_density_shells(path_simulation, sims_parameters, cosmo_pyccl, halo
     """Baryonified density shells (float32, low-to-high redshift) for each baryon parameter set in BPARS.
     The particle shells are read and downgraded once for all parameter sets, and the halo geometry of every
     shell is shared by the parameter sets (baryonify_shell); shells are processed in NPROC forked processes.
-    Shells without particle files are lognormal (add_shells with SEED), the same for every parameter set."""
+    Shells without particle files are lognormal (add_shells with SEED), the same for every parameter set; their
+    indices are left in maps._BARYON_STATE['lognormal_shells'] after the call."""
     cosmo_pyccl, cdict = baryonforge_cosmology(cosmo_pyccl, sims_parameters)
     _BARYON_STATE.clear()
     _BARYON_STATE.update(path_simulation=path_simulation, cosmo_pyccl=cosmo_pyccl, halos=halos, bpars=bpars,
@@ -1529,6 +1530,7 @@ def baryonify_density_shells(path_simulation, sims_parameters, cosmo_pyccl, halo
     finally:
         if pool is not None:
             pool.terminate()
+    _BARYON_STATE['lognormal_shells'] = sorted(missing)    # read by the driver: which shells are not particle-based
     if missing:
         # lognormal shells (one correlated realisation) at their own position in the shell order
         missing.sort()

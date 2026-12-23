@@ -93,6 +93,7 @@ from LSS_forward_model.maps import (apply_nz_shifts_and_build_shells, build_shel
                                     rotate_and_rebin, fork_pool, baryonify_density_shells, load_or_save_updated_params,
                                     make_kappa_cmb, paint_tsz, baryonforge_cosmology)
 from LSS_forward_model.halos import build_fof_to_m200c_interpolator                    # noqa: E402
+import LSS_forward_model.maps as _maps_module                                          # noqa: E402
 from LSS_forward_model.nu_reconstruction import (NU_LENSING_REQUESTS, resolve_nu_lensing,  # noqa: E402
                                                 simulation_convention)
 from LSS_forward_model.source_clustering import (fracdet_map, load_SC_calibration, load_sc_removal,  # noqa: E402
@@ -377,18 +378,45 @@ def class_mode_run(sim):
     return simulation_convention(sim)[0] == 'CLASS'
 
 
+def delta_b_shells_path(sim, out):
+    """Side-car of the baryonified density: which lightcone steps were particle-based and which lognormal."""
+    name = f'delta_b_{NSIDE}_shells.json'
+    return out/name if (out/name).exists() else sim/name if (sim/name).exists() else out/name
+
+
 def particle_shells(sim, out, shells, steps):
-    """Shell indices whose lightcone step has a simulation particle file (Gower St particles_{s}_4096.parquet or
-    run.NNNNN.lightcone.npy, in the simulation directory or the extracted out/_lightcone); without any (Hypatia
-    mocks stage after --cleanup) the native shells z <= 2 that the baryons stage extracts (kappa_steps).  Empty
-    (all-zero) shells are excluded later, per map."""
+    """Shell indices that get the exact (phase-matched) reconstructed nu field; the others (synthetic, lognormal)
+    get the linear response.  The exact field is right only where delta_b was built from the simulation particles:
+      1. delta_b_{NSIDE}_shells.json (written by the baryons stage since 2026-12-23) records it: used as is; a
+         disagreement with the particle files present now is logged as a WARNING (files deleted or extracted later);
+      2. otherwise (delta_b of earlier releases, legacy catalogue delta_b): the shells whose particle file
+         (particles_{s}_4096.parquet or run.NNNNN.lightcone.npy) exists now in the simulation directory or
+         out/_lightcone, i.e. the files that delta_b was built from if they have not changed since (WARNING);
+      3. no particle files at all (Hypatia mocks stage after --cleanup): the native z <= 2 shells that the baryons
+         stage extracts (kappa_steps); delta_b z > 2 was lognormal there (only those steps are extracted).
+    Returns (indices, how, warning or None).  Empty (all-zero) shells are excluded later, per map."""
     have = [i for i, s in enumerate(steps)
             if any((d/f'particles_{int(s)}_4096.parquet').exists() or (d/f'run.{int(s):05d}.lightcone.npy').exists()
                    for d in (sim, out/'_lightcone'))]
+    side = delta_b_shells_path(sim, out)
+    if side.exists():
+        rec = json.loads(side.read_text())
+        logn = {int(s) for s in rec['lognormal_steps']}
+        idx = [i for i, s in enumerate(steps) if int(s) not in logn]
+        warn = None
+        if have and set(have) != set(idx):
+            extra = sorted(int(steps[i]) for i in set(have) - set(idx))
+            gone = sorted(int(steps[i]) for i in set(idx) - set(have))
+            warn = (f'delta_b shells ({side.name}) differ from the particle files present now: lognormal in delta_b '
+                    f'but particle file present {extra}; particle-based in delta_b but no file now {gone}; '
+                    f'using {side.name}')
+        return idx, f'{side.name}', warn
     if have:
-        return have, 'particle files'
+        return have, 'particle files present now', ('delta_b origin per shell not recorded (no ' + side.name + '): '
+                                                    'exact nu assumed on the shells with particle files now; valid '
+                                                    'only if the lightcone files are unchanged since baryonification')
     native = set(kappa_steps(shells, steps))
-    return [i for i, s in enumerate(steps) if int(s) in native], 'kappa_steps (z <= 2): no particle files found'
+    return [i for i, s in enumerate(steps) if int(s) in native], 'kappa_steps (z <= 2): no particle files found', None
 
 
 def make_nu_source(sim, out, cosmo_bundle, shells, steps, timings, mode, resolution):
@@ -396,7 +424,9 @@ def make_nu_source(sim, out, cosmo_bundle, shells, steps, timings, mode, resolut
     rotation and by kappa_CMB); timing and RSS of its construction recorded, the resolution in its meta."""
     kw = {}
     if mode == 'cb_recnu':
-        nu_shells, how = particle_shells(sim, out, shells, steps)
+        nu_shells, how, warn = particle_shells(sim, out, shells, steps)
+        if warn:
+            log('WARNING: cb_recnu: ' + warn)
         synthetic = [i for i in range(len(shells)) if i not in set(nu_shells)]
         kw = dict(sim=sim, shell_steps=[int(s) for s in steps], nu_shells=nu_shells, nu_synthetic=synthetic,
                   **NU_RECON)
@@ -406,6 +436,8 @@ def make_nu_source(sim, out, cosmo_bundle, shells, steps, timings, mode, resolut
     t0 = time.time()
     source = NeutrinoLensingSource(cosmo_bundle['pars_camb'], shells, mode=mode, nside=NSIDE, **kw)
     source.meta['resolution'] = resolution
+    if mode == 'cb_recnu':
+        source.meta['nu_shell_basis'] = dict(how=how, warning=warn)
     timings['nu_source_init'] = time.time() - t0
     timings['nu_source_rss_gb'] = dict(before=rss0, after=_rss_gb(), maxrss_self=maxrss_gb()['self'])
     if source.recon is not None:
@@ -706,10 +738,14 @@ def check_allocation(workers, nproc):
                          + '; '.join(problems))
 
 
+GIT_SOURCE_GLOBS = ('*.py', '*.c', '*.cpp', '*.h', '*.conf', '*.json', '*.sh')   # not tracked __pycache__/*.pyc
+
+
 def _git_hash():
-    try:                                   # '+dirty': uncommitted changes to the Python sources
+    try:                                   # '+dirty': uncommitted changes to tracked sources/configurations
         head = subprocess.check_output(['git', '-C', str(PACKAGE), 'rev-parse', 'HEAD'], text=True).strip()
-        clean = subprocess.run(['git', '-C', str(PACKAGE), 'diff', '--quiet', 'HEAD', '--', '*.py']).returncode == 0
+        clean = subprocess.run(['git', '-C', str(PACKAGE), 'diff', '--quiet', 'HEAD', '--', *GIT_SOURCE_GLOBS]
+                               ).returncode == 0
         return head + ('' if clean else '+dirty')
     except Exception:
         return 'unknown'
@@ -869,6 +905,10 @@ def make_baryons(sim, out, args, sims_parameters, cosmo_bundle, shells_info, she
                                                                 # realisation per simulation, shared by the draws
                                                                 seed=stable_seed(sim_id, 'lognormal shells'))):
             np.save(dens_paths[b], density)
+        logn = [int(steps[i]) for i in _maps_module._BARYON_STATE.get('lognormal_shells', [])]
+        (out/f'delta_b_{NSIDE}_shells.json').write_text(json.dumps(dict(
+            lognormal_steps=logn, particle_steps=[int(s) for s in steps if int(s) not in set(logn)],
+            lightcone_dir=str(lc_dir), draws=missing, git=git_hash()), indent=1) + '\n')
         del halos, density
         timings['baryonify'] = time.time() - t0
         log(f'baryonified draws {missing} in {time.time() - t0:.0f} s')
@@ -885,6 +925,7 @@ def make_baryons(sim, out, args, sims_parameters, cosmo_bundle, shells_info, she
         meta['delta_b_halo_lightcone'] = {str(b): s for b, s in delta_b_used.items()}
         meta['nu_lensing_resolution'] = args.nu_resolution
         meta['git'] = git_hash()
+        meta['git_dirty'] = git_hash().endswith('+dirty')
         for k, m in kappa.items():
             np.save(out/f'kappa_cmb_2048_{"dmo" if k == "dmo" else f"b{k}"}.npy', m)
         meta = {k: (np.asarray(v).tolist() if isinstance(v, (list, np.ndarray)) else v) for k, v in meta.items()}

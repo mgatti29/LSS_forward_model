@@ -35,7 +35,7 @@ What changes and why: `docs/neutrinos_and_partition.md`; KB
 ```bash
 cd $LFM                        # the checkout campaign_nu_v1 will run from (not the running lpor_v2 checkout)
 git fetch origin && git checkout <COMMIT>
-git status --porcelain -- LSS_forward_model Projects/des_decade_run   # must be empty
+git status --porcelain -- '*.py' '*.c' '*.cpp' '*.h' '*.conf' '*.json' '*.sh'   # must be empty (tracked __pycache__/*.pyc are ignored)
 git rev-parse HEAD                                                 # report it
 source Projects/des_decade_run/hypatia/env.sh
 python -c "import glass.shells as s, inspect; print(inspect.signature(s.partition))"   # must offer method='restrict'
@@ -95,8 +95,12 @@ Take the first runsU entry of the list (`SIM=/share/lustre/mgatti/mocks/runsU/ru
 
 ```bash
 OUT=/share/lustre/mgatti/mocks_nu_v1/lpor_v2
-python -u ../make_mocks.py $SIM --out-root $OUT --stage all --models auto --tar-root /share/gowerst/ucapwhi/GowerStreetExtendedSims/runsU \
-       --cleanup --sc-prescription production --workers 1 --nproc 32 2>&1 | tee logs/nu_smoke_$(basename $SIM).log
+# stages given explicitly, as in campaign_nu_v1.conf (never --stage all: that would also run the tsz stage, and
+# --cleanup would then delete the halo catalogue after tsz_done.json)
+for ST in prep baryons mocks; do
+  python -u ../make_mocks.py $SIM --out-root $OUT --stage $ST --models auto --tar-root /share/gowerst/ucapwhi/GowerStreetExtendedSims/runsU \
+         --cleanup --sc-prescription production --workers 1 --nproc 32 2>&1 | tee -a logs/nu_smoke_$(basename $SIM).log
+done
 ```
 
 The run must log:
@@ -108,7 +112,7 @@ The run must log:
 Then run the acceptance check against the legacy output of the same simulation:
 
 ```bash
-python3 nu_regen_check.py $OUT/runsU/runNNN <OLD_DIR> --json logs/nu_smoke_check.json
+python3 nu_regen_check.py --commit <COMMIT> $OUT/runsU/runNNN <OLD_DIR> --json logs/nu_smoke_check.json
 ```
 
 `<OLD_DIR>` is the simulation directory, or its `mocks_sc/lpor_v2` output.
@@ -162,8 +166,10 @@ Expected cost for ~65 wCDM/w0waCDM simulations (halo IA only, 2 draws × 4 rotat
 
 The ν reconstruction adds ≤ 1 min per simulation.
 
-New storage is about 2.5 GB of mocks plus 0.05 GB of κ_CMB per simulation, ≈ 0.2 TB in total. The IA lightcones
-(25–31 GB each) are transient and bounded by `CAP_SIMS`.
+New storage is about 2.5 GB of mocks plus 0.05 GB of κ_CMB per simulation, ≈ 0.2 TB in total, **plus the IA halo
+catalogues** (`halo_catalog_ia.parquet`, 25–31 GB each, ≈ 1.6–2 TB for ~65 simulations). This campaign has no tsz stage,
+and since bdc2848 `--cleanup` deletes a catalogue only after tsz_done.json, so the catalogues are **not** transient here:
+they stay until removed by hand after validation (section 6, step 4). Peak ≈ 2.2 TB; check `MIN_FREE_TB` headroom first.
 
 
 **Other campaigns running with this release.** campaign_lpor_v2.conf and campaign_lpor_v2_aggressive.conf (wCDM/w0waCDM
@@ -191,7 +197,7 @@ Run these on the new root (`MOCKS_BASE=/share/lustre/mgatti/mocks_nu_v1/lpor_v2`
 
 ## 6. Validation before the new products replace the old
 
-1. Run `nu_regen_check.py` on **every** regenerated simulation (NEW OLD pairs). All must pass. Report the JSON.
+1. Run `nu_regen_check.py` on **every** regenerated simulation (`--commit <COMMIT>`, NEW OLD pairs). All must pass: a missing kappa_cmb_2048_meta.json, control.par or mocks_config.json, a different git commit or git_dirty true is a failure. Report the JSON.
 2. Report the median and range of the κ_CMB `300-1000` ratio and of f_cb. The ratio is expected to be ≈ 1 − 2 f_ν × (native
    fraction ≈ 0.4) − small, i.e. 0.985–0.999.
 3. For 5 simulations, report the CPU-statistics mom2 ratio new/old per sample and bin. Expect about f_cb² to 1, with
