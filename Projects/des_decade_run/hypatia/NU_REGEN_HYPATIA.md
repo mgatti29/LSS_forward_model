@@ -1,8 +1,15 @@
 # Hypatia: regenerate the finished CLASS-mode mocks with the 2026-12-23 baseline
 
-This is for the agent or person running the DES/DECADE campaign on Hypatia. NERSC cannot reach Hypatia. Report
-every number asked for below back to the NERSC session through the knowledge base or the user. **Do not delete or
-overwrite any existing product.**
+This is a **deploy-and-run recipe** for the agent or person running the DES/DECADE campaign on Hypatia. NERSC cannot
+reach Hypatia.
+
+**Ground rules:**
+- **Code.** NERSC is the sole development authority for LSS_forward_model. On Hypatia, check out the released
+  commit and run it. Do not edit, patch or cherry-pick code or configuration. If something fails, stop and report;
+  the fix comes as a new NERSC release.
+- **Products.** Do not delete or overwrite any existing product.
+- **Reporting.** Report every number asked for below back to the NERSC session, through the knowledge base or the
+  user.
 
 What changes and why: `docs/neutrinos_and_partition.md`; KB
 `weak-lensing/pipeline/neutrino-lensing-prescriptions/production-baseline-decision`.
@@ -21,8 +28,8 @@ What changes and why: `docs/neutrinos_and_partition.md`; KB
 
 ## 0. Code version
 
-- Use only the commit that the NERSC session pushes and names (tag or SHA in its hand-off).
-- Do not apply local patches.
+- Use only the tag/commit that the NERSC session pushes and names in its hand-off (the release after
+  des_decade_v0.4). The working tree must be clean.
 - Work on a compute node (`srun`/`sbatch`). The login-node NFS breaks git and Python.
 
 ```bash
@@ -70,9 +77,10 @@ The command writes these files:
 
 **Stop and report if any of these happens:**
 - `regenerate_without_reconstruction_inputs` is non-empty. A CLASS file is missing in the simulation directory.
-  - Find `achClassFilename` in control.par and look for it at the end of the base tarball (`runNNN.tar.gz`).
-  - Copy it in only after confirming its name matches control.par.
-  - Never run these with the `cb` fallback without the user's approval.
+  - Report the simulations and whether `achClassFilename` of control.par is inside the base tarball
+    (`tar tzf runNNN.tar.gz | grep class_processed`).
+  - Stage the data file only if NERSC/the user instructs it.
+  - Never run these simulations with the `cb` fallback without the user's approval.
 - `regenerate_without_delta_b_in_sim` is non-empty. That would need baryonification, which is excluded.
 - A finished CLASS output already has a non-legacy config.
 - The count differs strongly from ~65.
@@ -115,7 +123,17 @@ The check passes when all of the following hold:
 Also report the node-hours of each stage: the `timings` in `prep_done.json`, `baryons_done.json` and
 `mocks_done.json`.
 
-## 4. Campaign
+## 4. Campaign (production configuration)
+
+**Production configuration.** No flags beyond the campaign's own:
+- make_mocks defaults `--partition-method restrict --nu-lensing auto`;
+- `--nu-grid 256 --nu-nside 256 --nu-dr 4`;
+- `--sc-prescription production` (lpor_v2), `--models auto` (wCDM/w0waCDM: halo IA);
+- 2 baryon draws × 4 rotations × 4 samples, `--cleanup`;
+- simulations: `manifests_nu_v1/{wcdm,w0wacdm}/runs*.txt`;
+- outputs: `/share/lustre/mgatti/mocks_nu_v1/lpor_v2/`.
+
+Running the legacy configuration (`--partition-method nnls --nu-lensing omega_m`) is not part of this campaign.
 
 ```bash
 python3 campaign_ctl.py --conf campaign_nu_v1.conf            # dry run: lists what it would submit
