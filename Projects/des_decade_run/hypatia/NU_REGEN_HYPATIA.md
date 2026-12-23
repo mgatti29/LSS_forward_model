@@ -165,6 +165,16 @@ The ν reconstruction adds ≤ 1 min per simulation.
 New storage is about 2.5 GB of mocks plus 0.05 GB of κ_CMB per simulation, ≈ 0.2 TB in total. The IA lightcones
 (25–31 GB each) are transient and bounded by `CAP_SIMS`.
 
+
+**Other campaigns running with this release.** campaign_lpor_v2.conf and campaign_lpor_v2_aggressive.conf (wCDM/w0waCDM
+production, tSZ stage) pick up the new defaults automatically when they run from this checkout:
+- **TF runs:** restrict + omega_m.
+- **CLASS runs:** restrict + cb_recnu. κ_CMB in their baryons stage also uses cb_recnu.
+- **Retained-mock directories:** `make_mocks.check_mocks_config` refuses to add mocks of the new configuration to a
+  directory that already holds legacy (nnls + omega_m) mocks (SystemExit). Report such partially finished simulations;
+  do not force them. They are regenerated in `mocks_nu_v1`.
+- **tSZ stage:** independent of the lensing source and of n(z). Its maps are not regenerated.
+
 ## 5. Statistics
 
 Run these on the new root (`MOCKS_BASE=/share/lustre/mgatti/mocks_nu_v1/lpor_v2`, a new `STATS_BASE`, e.g.
