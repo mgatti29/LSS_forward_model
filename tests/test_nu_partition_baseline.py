@@ -5,8 +5,8 @@
   requests on a TF run refused;
 * shell partition: restrict is the default; restrict weights are the n(z) integrals over the shell windows (row sums,
   support, mean redshift), nnls stays available;
-* legacy bit identity: partition nnls + total-matter lensing reproduce the des_decade_v0.4 (0b34a7a) checksums of a
-  small case (fixtures/nu_baseline/legacy_case.py);
+* legacy bit identity: partition nnls + total-matter lensing reproduce the des_decade_v0.4 (0b34a7a) and LPoR head
+  9084e43 checksums of a small case (fixtures/nu_baseline/legacy_case.py: weights, lensing fields, kappa_CMB);
 * reconstruction: white noise deterministic and grid independent, delta_nu checksum stable, in-process == isolated
   subprocess, phase recovery r(l) of the linear delta_cb vs the simulation shells (pilot shells, optional);
 * kappa_CMB transition: native shells end at the first z_far > 2 boundary with no gap, the ladder is untouched, the
@@ -153,15 +153,18 @@ def test_unknown_partition_refused():
 
 # ------------------------------------------------------------------ legacy bit identity (des_decade_v0.4)
 
-def test_legacy_mode_bit_identical_to_v04():
+@pytest.mark.parametrize('ref_name', ['legacy_v0.4.json', 'legacy_9084e43.json'])
+def test_legacy_mode_bit_identical(ref_name):
+    """nnls + total matter == des_decade_v0.4 (0b34a7a) and == the LPoR production head 9084e43 (sc-lpor-batched):
+    shell weights, mean redshifts, GLASS lensing fields and the kappa_CMB native + ladder sum."""
     sys.path.insert(0, str(FIX))
     import legacy_case
-    ref = json.loads((FIX/'legacy_v0.4.json').read_text())
+    ref = json.loads((FIX/ref_name).read_text())
     if not sys.executable.startswith(NERSC_ENV) and os.environ.get('LFM_LEGACY_FIXTURE_STRICT') != '1':
         pytest.skip('checksums are specific to the NERSC pyccl_env (set LFM_LEGACY_FIXTURE_STRICT=1 to force)')
     for nu in (None, maps.NeutrinoLensingSource(legacy_case.camb_pars(), None, mode='omega_m')):
         got = legacy_case.run('nnls', nu)
-        for k in ('ngal', 'zeff', 'fields_gamma', 'fields_kappa'):
+        for k in ('ngal', 'zeff', 'fields_gamma', 'fields_kappa', 'kappa_cmb_dmo'):
             assert got[k] == ref[k], k
     new = legacy_case.run()
     assert new['default_partition'] == 'restrict' and new['ngal'] != ref['ngal']

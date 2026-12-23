@@ -3,7 +3,7 @@
     PYTHONPATH=<checkout> python legacy_case.py OUT.json [--partition-method nnls]
 
 With the des_decade_v0.4 checkout (0b34a7a: partition nnls, total-matter lensing, no options) it wrote
-legacy_v0.4.json; tests/test_nu_partition_baseline.py reruns it with the current package and the explicit legacy
+legacy_v0.4.json, with the LPoR production head 9084e43 (sc-lpor-batched) legacy_9084e43.json; tests/test_nu_partition_baseline.py reruns it with the current package and the explicit legacy
 options (partition_method='nnls', nu_lensing None / omega_m) and requires the same md5 checksums (bit identity).
 BLAS runs single-threaded (the nnls weights change in the last bits with the BLAS thread count).
 The checksums are specific to the numerical environment (/global/cfs/cdirs/m5099/env/pyccl_env at NERSC); the test
@@ -63,10 +63,33 @@ def _run(partition_method, nu_lensing):
                ngal_sum=float(np.sum(ngal)), n_shells=len(shells))
     for k in sorted(f):
         out[f'fields_{k}'] = md5(np.asarray(f[k]))
+    out['kappa_cmb_dmo'] = md5(kappa_cmb_case(maps, info, shells)['dmo'])
     out['default_partition'] = inspect.signature(maps.apply_nz_shifts_and_build_shells).parameters[
         'partition_method'].default if 'partition_method' in inspect.signature(
         maps.apply_nz_shifts_and_build_shells).parameters else 'nnls (no option)'
     return out
+
+
+def kappa_cmb_case(maps, info, shells, nu_lensing=None):
+    """make_kappa_cmb (native z <= 2 Born part + ladder) with synthetic counts per step and a fixed fake ladder, so
+    only the package's native-shell selection, Born weights and summation are compared."""
+    import healpy as hp
+    from LSS_forward_model import coshirex
+    steps = np.asarray(info['Step'])[::-1]
+    nside = 16
+    rng = np.random.default_rng(7)
+    counts = {int(s): rng.poisson(50, hp.nside2npix(nside)).astype(np.float64) for s in steps}
+    ladder = rng.normal(size=hp.nside2npix(nside))*1e-3
+    old_read, old_ladder = maps._read_counts, coshirex.ladder_kappa
+    maps._read_counts = lambda path, step: counts[int(step)]
+    coshirex.ladder_kappa = lambda *a, **k: ladder.copy()
+    try:
+        kw = {} if nu_lensing is None else dict(nu_lensing=nu_lensing)
+        k, _ = maps.make_kappa_cmb('unused', shells, steps, dict(pars_camb=camb_pars()), nside=nside, seed=1, nproc=2,
+                                   **kw)
+    finally:
+        maps._read_counts, coshirex.ladder_kappa = old_read, old_ladder
+    return k
 
 
 if __name__ == '__main__':

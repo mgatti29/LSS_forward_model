@@ -5,6 +5,7 @@
  "n_shells": 100,
  "fields_gamma": "cfca899b09a61ba6ef9569b553942a14",
  "fields_kappa": "717c2e5cfe9b916396945deddfd4fdbc",
+ "kappa_cmb_dmo": "aed388414c3aa74a7cef1895066327c8",
  "default_partition": "nnls (no option)",
  "python": "/global/cfs/cdirs/m5099/env/pyccl_env/bin/python"
 }

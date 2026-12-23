@@ -196,5 +196,7 @@ Run these on the new root (`MOCKS_BASE=/share/lustre/mgatti/mocks_nu_v1/lpor_v2`
    fraction ≈ 0.4) − small, i.e. 0.985–0.999.
 3. For 5 simulations, report the CPU-statistics mom2 ratio new/old per sample and bin. Expect about f_cb² to 1, with
    restrict changing mom2 by ≲ 0.5% (NERSC matched comparison: KB `abcde-matched-mock-comparison`).
-4. Only after the user approves, point the training-set manifests at `mocks_nu_v1`. Keep the old CLASS-mode products
+4. With no tsz stage in this campaign, `--cleanup` keeps the IA halo catalogues (`halo_catalog_ia.parquet`, 25–31 GB,
+   ~2 TB in total; bdc2848 deletes them only after tsz_done.json). Delete them in `mocks_nu_v1` once steps 1–3 pass.
+5. Only after the user approves, point the training-set manifests at `mocks_nu_v1`. Keep the old CLASS-mode products
    until then.
