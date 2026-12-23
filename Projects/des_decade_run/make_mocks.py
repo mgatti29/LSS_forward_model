@@ -367,6 +367,17 @@ def bias_sc_box(name, ntomo):
     return box
 
 
+def class_mode_run(sim):
+    """True if the PKDGRAV run read a CLASS/CONCEPT HDF5 file (bClass = 1: cdm+b particles, linear neutrinos), False
+    for transfer-function runs (achTfFile: total-matter particles, dOmega0 = Omega_m)."""
+    import re as _re
+    par = Path(sim)/'control.par'
+    if not par.exists():
+        raise FileNotFoundError(f'{par} needed to decide the neutrino lensing source')
+    txt = par.read_text()
+    return bool(_re.search(r'^\s*bClass\s*=\s*1', txt, _re.M)) and 'achClassFilename' in txt
+
+
 def shells_for(sample, nuisance, shells_info):
     z, nz = sample.nz(nuisance)
     nz_shifted, shells, steps, zeff, ngal = apply_nz_shifts_and_build_shells(
@@ -948,6 +959,9 @@ def process_sim(sim, args, samples, out=None, sim_id=None):
     t_mocks = time.time()
     scn = args.sc_signature['sc_noise_norm']             # SC noise normalisation of the prescription (None: historical)
     provenance = dict(sim_id=sim_id, git=git_hash(), float32=sorted(FLOAT32), save_extra=sorted(SAVE_EXTRA))
+    if NU_LENSING != 'omega_m' and not class_mode_run(sim):
+        raise RuntimeError(f'{sim}: --nu-lensing {NU_LENSING} applies only to CLASS-mode (cdm+b particle) runs; this run '
+                           'uses a transfer-function file (total-matter particles), for which omega_m is consistent')
     nu_source = NeutrinoLensingSource(cosmo_bundle['pars_camb'], shells, mode=NU_LENSING, nside=NSIDE)
     if PARTITION_METHOD != 'nnls' or NU_LENSING != 'omega_m':        # test options: recorded only when not default
         provenance.update(partition_method=PARTITION_METHOD, nu_lensing=nu_source.meta)
