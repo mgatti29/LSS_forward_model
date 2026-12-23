@@ -93,6 +93,8 @@ from LSS_forward_model.maps import (apply_nz_shifts_and_build_shells, build_shel
                                     rotate_and_rebin, fork_pool, baryonify_density_shells, load_or_save_updated_params,
                                     make_kappa_cmb, paint_tsz, baryonforge_cosmology)
 from LSS_forward_model.halos import build_fof_to_m200c_interpolator                    # noqa: E402
+from LSS_forward_model.nu_reconstruction import (NU_LENSING_REQUESTS, resolve_nu_lensing,  # noqa: E402
+                                                simulation_convention)
 from LSS_forward_model.source_clustering import (fracdet_map, load_SC_calibration, load_sc_removal,  # noqa: E402
                                                 sc_removal_attach)
 import footprint_cut                                                                    # noqa: E402
@@ -122,9 +124,10 @@ NPROC = len(os.sched_getaffinity(0))           # cores of this task (set by --np
 BARYON_PROCS = 32                               # baryonification processes per simulation (~5 GB each)
 FLOAT32 = {'outputs'}                           # --float32: arrays stored in single precision (precision study)
 SAVE_EXTRA = set()                              # --save-extra: noiseless (g1_map, g2_map), noise (e1n, e2n)
-PARTITION_METHOD = 'nnls'                       # --partition-method: glass.shells.partition method (test option)
-NU_LENSING = 'omega_m'                          # --nu-lensing: lensing source of the cb shells (test option)
+PARTITION_METHOD = 'restrict'                   # --partition-method: glass.shells.partition (nnls: legacy <= v0.4)
+NU_LENSING = 'auto'                             # --nu-lensing: lensing source (auto: TF omega_m, CLASS cb_recnu)
 NU_RECON = dict(nu_grid=256, nu_nside=256, nu_dr=4.0)   # --nu-grid/--nu-nside/--nu-dr: cb_recnu reconstruction
+LEGACY_CONFIG = dict(partition_method='nnls', nu_lensing='omega_m')   # des_decade_v0.4 and earlier productions
 
 
 LOG_TAG = ['']                                  # simulation being processed (several per process with --workers)
@@ -371,12 +374,7 @@ def bias_sc_box(name, ntomo):
 def class_mode_run(sim):
     """True if the PKDGRAV run read a CLASS/CONCEPT HDF5 file (bClass = 1: cdm+b particles, linear neutrinos), False
     for transfer-function runs (achTfFile: total-matter particles, dOmega0 = Omega_m)."""
-    import re as _re
-    par = Path(sim)/'control.par'
-    if not par.exists():
-        raise FileNotFoundError(f'{par} needed to decide the neutrino lensing source')
-    txt = par.read_text()
-    return bool(_re.search(r'^\s*bClass\s*=\s*1', txt, _re.M)) and 'achClassFilename' in txt
+    return simulation_convention(sim)[0] == 'CLASS'
 
 
 def particle_shells(sim, out, shells, steps):
@@ -393,16 +391,21 @@ def particle_shells(sim, out, shells, steps):
     return [i for i, s in enumerate(steps) if int(s) in native], 'kappa_steps (z <= 2): no particle files found'
 
 
-def make_nu_source(sim, out, cosmo_bundle, shells, steps, timings):
-    """NeutrinoLensingSource of --nu-lensing (once per simulation); timing and RSS of its construction recorded."""
+def make_nu_source(sim, out, cosmo_bundle, shells, steps, timings, mode, resolution):
+    """NeutrinoLensingSource of the resolved mode (once per simulation, reused by every baryon draw, sample and
+    rotation and by kappa_CMB); timing and RSS of its construction recorded, the resolution in its meta."""
     kw = {}
-    if NU_LENSING == 'cb_recnu':
+    if mode == 'cb_recnu':
         nu_shells, how = particle_shells(sim, out, shells, steps)
-        kw = dict(sim=sim, shell_steps=[int(s) for s in steps], nu_shells=nu_shells, **NU_RECON)
-        log(f'cb_recnu: linear nu reconstructed on {len(nu_shells)} shells ({how}), {NU_RECON}')
+        synthetic = [i for i in range(len(shells)) if i not in set(nu_shells)]
+        kw = dict(sim=sim, shell_steps=[int(s) for s in steps], nu_shells=nu_shells, nu_synthetic=synthetic,
+                  **NU_RECON)
+        log(f'cb_recnu: linear nu reconstructed on {len(nu_shells)} shells ({how}), {NU_RECON}; linear response '
+            f'on the synthetic shells with z_eff <= 4')
     rss0 = _rss_gb()
     t0 = time.time()
-    source = NeutrinoLensingSource(cosmo_bundle['pars_camb'], shells, mode=NU_LENSING, nside=NSIDE, **kw)
+    source = NeutrinoLensingSource(cosmo_bundle['pars_camb'], shells, mode=mode, nside=NSIDE, **kw)
+    source.meta['resolution'] = resolution
     timings['nu_source_init'] = time.time() - t0
     timings['nu_source_rss_gb'] = dict(before=rss0, after=_rss_gb(), maxrss_self=maxrss_gb()['self'])
     if source.recon is not None:
@@ -876,10 +879,12 @@ def make_baryons(sim, out, args, sims_parameters, cosmo_bundle, shells_info, she
         for b in args.baryons:
             delta_b_used[b] = check_delta_b(dens_paths[b], args, halo_catalog)
             delta_b[b] = np.load(dens_paths[b], mmap_mode='r')
-        kw = {} if nu_source is None else dict(nu_lensing=nu_source)     # test option (None: production call)
+        kw = {} if nu_source is None else dict(nu_lensing=nu_source)     # None: total-matter (omega_m) call
         kappa, meta = make_kappa_cmb(str(lc_dir), shells, steps, cosmo_bundle, delta_b=delta_b or None,
                                      seed=stable_seed(sim_id, 'kappa_cmb'), nproc=min(16, NPROC), **kw)
         meta['delta_b_halo_lightcone'] = {str(b): s for b, s in delta_b_used.items()}
+        meta['nu_lensing_resolution'] = args.nu_resolution
+        meta['git'] = git_hash()
         for k, m in kappa.items():
             np.save(out/f'kappa_cmb_2048_{"dmo" if k == "dmo" else f"b{k}"}.npy', m)
         meta = {k: (np.asarray(v).tolist() if isinstance(v, (list, np.ndarray)) else v) for k, v in meta.items()}
@@ -929,12 +934,35 @@ def make_tsz(sim, out, args, sims_parameters, cosmo_bundle, sim_id, halo_catalog
     log(f'tSZ done in {time.time() - t0:.0f} s')
 
 
-def stage_done(out, name, sim, sim_id, timings):
+def stage_done(out, name, sim, sim_id, timings, config=None):
     (out/f'{name}_done.json').write_text(json.dumps(dict(sim=str(sim), sim_id=sim_id, timings=timings,
                                                           maxrss_gb=maxrss_gb(), git=git_hash(),
-                                                          finished=time.strftime('%Y-%m-%d %H:%M:%S')),
-                                                     indent=1) + '\n')
-    log(f'{name} done', json.dumps(timings))
+                                                          finished=time.strftime('%Y-%m-%d %H:%M:%S'),
+                                                          **({} if config is None else dict(config=config))),
+                                                     indent=1, default=str) + '\n')
+    log(f'{name} done', json.dumps(timings, default=str))
+
+
+def check_mocks_config(out, config):
+    """Refuse to mix mocks of different partition / nu-lensing configurations in one output directory.  The
+    configuration is kept in OUT/mocks_config.json; a directory with mocks but no such file holds legacy
+    (des_decade_v0.4 and earlier: nnls + omega_m) mocks."""
+    key = dict(partition_method=config['partition_method'], nu_lensing=config['nu_lensing'])
+    path = out/'mocks_config.json'
+    if path.exists():
+        old = json.loads(path.read_text())
+        have = dict(partition_method=old.get('partition_method'), nu_lensing=old.get('nu_lensing'))
+    elif any(out.glob('mock_*.npy')):
+        have = dict(LEGACY_CONFIG)
+    else:
+        path.write_text(json.dumps(config, indent=1, default=str) + '\n')
+        return
+    if have != key:
+        raise SystemExit(f'{out} holds mocks made with {have}; this run uses {key}: use a new output directory '
+                         '(--out/--out-root) or, to complete legacy mocks, --partition-method nnls --nu-lensing omega_m')
+    if not path.exists():
+        path.write_text(json.dumps(dict(config, note='directory started with legacy mocks'), indent=1, default=str)
+                        + '\n')
 
 
 def process_sim(sim, args, samples, out=None, sim_id=None):
@@ -967,16 +995,26 @@ def process_sim(sim, args, samples, out=None, sim_id=None):
     shells_info = recover_shell_info(str(sim/'z_values.txt'), max_z=49)
     shells, _, _ = build_shells(shells_info)
     steps = np.asarray(shells_info['Step'])[::-1]
-    if NU_LENSING != 'omega_m' and not class_mode_run(sim):
-        raise RuntimeError(f'{sim}: --nu-lensing {NU_LENSING} applies only to CLASS-mode (cdm+b particle) runs; this run '
-                           'uses a transfer-function file (total-matter particles), for which omega_m is consistent')
+    nu_mode, nu_resolution = resolve_nu_lensing(sim, NU_LENSING)     # TF -> omega_m, CLASS -> cb_recnu (or fallback)
+    log(f"nu lensing: {nu_mode} ({nu_resolution['convention']} run; {nu_resolution['reason']})")
+    if nu_resolution['fallback']:
+        log(f"WARNING: nu lensing falls back to Omega_cb-only 'cb' (no linear-nu term): {nu_resolution['reason']}")
+    if nu_mode == 'cb_linnu':
+        log("WARNING: nu lensing 'cb_linnu' is deprecated (diagnostic only; CAMB 3-degenerate nu)")
+        if 'baryons' in stages and not args.no_kappa_cmb:
+            raise RuntimeError("--nu-lensing cb_linnu is not implemented for kappa_CMB: add --no-kappa-cmb")
+    run_config = dict(partition_method=PARTITION_METHOD, nu_lensing=nu_mode, nu_lensing_resolution=nu_resolution,
+                      nu_reconstruction=dict(NU_RECON, species='ncdm') if nu_mode == 'cb_recnu' else None,
+                      git=git_hash(), git_dirty=git_hash().endswith('+dirty'))
     nu_cache = {}
 
-    def nu_source_for(timings):           # built once per simulation (test option; production: omega_m, no cost)
+    def nu_source_for(timings):           # built once per simulation (omega_m: no cost)
         if 'source' not in nu_cache:
-            nu_cache['source'] = make_nu_source(sim, out, cosmo_bundle, shells, steps, timings)
+            nu_cache['source'] = make_nu_source(sim, out, cosmo_bundle, shells, steps, timings, nu_mode,
+                                                nu_resolution)
         return nu_cache['source']
     sim_args = copy.copy(args)
+    sim_args.nu_resolution = nu_resolution
     if args.tar_root is not None:          # per-simulation tarballs: TAR_ROOT/runNNN{.fof,}.tar.gz
         sim_args.fof_tar = args.fof_tar or args.tar_root/f'{sim.name}.fof.tar.gz'
         sim_args.lightcone_tar = args.lightcone_tar or args.tar_root/f'{sim.name}.tar.gz'
@@ -992,14 +1030,14 @@ def process_sim(sim, args, samples, out=None, sim_id=None):
         timings = {}
         make_baryons(sim, out, sim_args, sims_parameters, cosmo_bundle, shells_info, shells, steps, sim_id,
                      halo_catalog, timings,
-                     nu_source=None if NU_LENSING == 'omega_m' or args.no_kappa_cmb else nu_source_for(timings))
-        stage_done(out, 'baryons', sim, sim_id, timings)
+                     nu_source=None if nu_mode == 'omega_m' or args.no_kappa_cmb else nu_source_for(timings))
+        stage_done(out, 'baryons', sim, sim_id, timings, run_config)
     if 'tsz' in stages:
         if not halo_catalog.exists():
             raise FileNotFoundError(f'{halo_catalog} missing: run --stage prep first')
         timings = {}
         make_tsz(sim, out, sim_args, sims_parameters, cosmo_bundle, sim_id, halo_catalog, timings)
-        stage_done(out, 'tsz', sim, sim_id, timings)
+        stage_done(out, 'tsz', sim, sim_id, timings, run_config)
     if 'mocks' not in stages:
         return
     if 'halo' in args.models:
@@ -1011,10 +1049,11 @@ def process_sim(sim, args, samples, out=None, sim_id=None):
         raise FileNotFoundError(f'{dens_paths[missing[0]]} missing: run --stage baryons first')
     t_mocks = time.time()
     scn = args.sc_signature['sc_noise_norm']             # SC noise normalisation of the prescription (None: historical)
+    check_mocks_config(out, run_config)
     provenance = dict(sim_id=sim_id, git=git_hash(), float32=sorted(FLOAT32), save_extra=sorted(SAVE_EXTRA))
     nu_source = nu_source_for(timings)
-    if PARTITION_METHOD != 'nnls' or NU_LENSING != 'omega_m':        # test options: recorded only when not default
-        provenance.update(partition_method=PARTITION_METHOD, nu_lensing=nu_source.meta)
+    provenance.update(partition_method=PARTITION_METHOD, nu_lensing=nu_source.meta, git_dirty=run_config['git_dirty'],
+                      simulation_convention=nu_resolution['convention'])
 
     halo_ia, halo_params, rejections = {}, {}, {}
     for b in args.baryons:
@@ -1214,8 +1253,9 @@ def process_sim(sim, args, samples, out=None, sim_id=None):
     sig = args.sc_signature
     if sig['prescription'] != 'historical' or args.sc_noise_norm or args.sc_priors:
         done['sc_prescription'] = {k: v for k, v in sig.items() if k != 'sc_config'}
-    (out/'mocks_done.json').write_text(json.dumps(done, indent=1) + '\n')
-    log('done', json.dumps(timings))
+    done['config'] = run_config
+    (out/'mocks_done.json').write_text(json.dumps(done, indent=1, default=str) + '\n')
+    log('done', json.dumps(timings, default=str))
 
 
 def maxrss_gb():
@@ -1294,14 +1334,15 @@ def main():
                     help='research override of the SC noise normalisation of the prescription (calibrated is invalid '
                          'for BFD count).  Use a separate --out.')
     ap.add_argument('--sc-priors', type=Path, help='research override of the SC prior / product config')
-    ap.add_argument('--partition-method', choices=['nnls', 'restrict'], default='nnls',
-                    help='TEST OPTION: glass.shells.partition method of the shell weights (lensing, SC, IA). '
-                         'Default nnls = production.  Use a separate --out-root.')
-    ap.add_argument('--nu-lensing', choices=['omega_m', 'cb', 'cb_linnu', 'cb_recnu'], default='omega_m',
-                    help='TEST OPTION: lensing source of the cb density shells (maps.NeutrinoLensingSource; cb_recnu: '
-                         'f_cb delta_cb + exact phase-matched linear nu, CLASS-mode runs only).  Also applied to the '
-                         'native z <= 2 part of kappa_CMB (cb, cb_recnu).  Default omega_m = production.  Use a '
-                         'separate --out-root.')
+    ap.add_argument('--partition-method', choices=['restrict', 'nnls'], default='restrict',
+                    help='glass.shells.partition method of the shell weights (lensing, SC, IA).  Default restrict '
+                         '(production baseline 2026-12-23); nnls = legacy (des_decade_v0.4 and earlier mocks).')
+    ap.add_argument('--nu-lensing', choices=list(NU_LENSING_REQUESTS), default='auto',
+                    help='lensing source of the density shells (maps.NeutrinoLensingSource), also on the native z <= 2 '
+                         'part of kappa_CMB.  auto (default): transfer-function runs omega_m (total matter), CLASS-mode '
+                         'runs cb_recnu (f_cb delta_cb + exact phase-matched linear nu, reconstructed once per '
+                         'simulation), falling back to cb (Omega_cb only, WARNING + metadata) without the '
+                         'reconstruction inputs.  Explicit: omega_m (legacy), cb, cb_recnu, cb_linnu (deprecated).')
     ap.add_argument('--nu-grid', type=int, default=256, help='cb_recnu: FFT grid of the nu reconstruction')
     ap.add_argument('--nu-nside', type=int, default=256, help='cb_recnu: NSIDE of the ray-traced nu maps')
     ap.add_argument('--nu-dr', type=float, default=4.0, help='cb_recnu: radial ray step [Mpc/h]')
@@ -1317,10 +1358,10 @@ def main():
     FLOAT32, SAVE_EXTRA = set(args.float32), set(args.save_extra)
     PARTITION_METHOD, NU_LENSING = args.partition_method, args.nu_lensing
     NU_RECON = dict(nu_grid=args.nu_grid, nu_nside=args.nu_nside, nu_dr=args.nu_dr)
-    if (PARTITION_METHOD, NU_LENSING) != ('nnls', 'omega_m') and not (args.out or args.out_root):
-        ap.error('--partition-method/--nu-lensing test options need --out or --out-root (never write into the sims)')
     if NU_LENSING == 'cb_linnu' and not args.no_kappa_cmb:
         ap.error('--nu-lensing cb_linnu is not implemented for kappa_CMB: add --no-kappa-cmb (cb, cb_recnu are)')
+    log('configuration: partition', PARTITION_METHOD, 'nu lensing', NU_LENSING,
+        *(['(legacy des_decade_v0.4 configuration)'] if (PARTITION_METHOD, NU_LENSING) == ('nnls', 'omega_m') else []))
     log('package', git_hash())          # fixed at start (forked workers inherit it)
     sims = list(args.sims)
     if args.manifest:

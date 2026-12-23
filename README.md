@@ -61,6 +61,7 @@ These two layers allow the same underlying realization to generate physically co
 - Process N-body lightcones and construct HEALPix density shells
 - Build and manipulate halo lightcone catalogs from native PKDGRAV FoF files or NERSC parquet snapshots, with either `z_values.txt` dialect (see [docs/halo_lightcone_inputs.md](docs/halo_lightcone_inputs.md))
 - Generate weak-lensing shear and convergence maps and mock source catalogs
+- Lensing source per simulation convention (total matter for transfer-function runs; cold matter + exact phase-matched linear neutrinos for CLASS-mode runs) and `restrict` source-redshift partition by default (see [docs/neutrinos_and_partition.md](docs/neutrinos_and_partition.md))
 - Model intrinsic alignments and source-clustering effects
 - Propagate photometric-redshift and shear-calibration uncertainties
 - Apply map-level baryonification and paint thermal SZ observables

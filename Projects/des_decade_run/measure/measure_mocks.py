@@ -166,6 +166,30 @@ class Mock:
         return out
 
 
+    def provenance(self, observables):
+        """Generation configuration of the inputs (recorded in meta/json): per shear observable the mock's partition
+        method, nu lensing mode (+ resolution / fallback, reconstruction settings) and package commit; for kappa_CMB the
+        nu lensing entry of kappa_cmb_2048_meta.json.  Mocks without these keys predate them (legacy: nnls, omega_m)."""
+        out = {}
+        for obs in observables:
+            if self.cfg['observables'][obs]['kind'] == 'shear':
+                pv = self.data(obs).get('provenance') or {}
+                nu = pv.get('nu_lensing') or {}
+                rec = nu.get('reconstruction') or {}
+                out[obs] = dict(git=pv.get('git'), git_dirty=pv.get('git_dirty'),
+                                partition_method=pv.get('partition_method', 'nnls (legacy, unrecorded)'),
+                                nu_lensing=nu.get('mode', 'omega_m (legacy, unrecorded)'),
+                                nu_resolution=nu.get('resolution'), simulation_convention=pv.get('simulation_convention'),
+                                nu_reconstruction={k: rec.get(k) for k in ('seed', 'grid', 'nside', 'dr', 'species',
+                                                                           'class_file')} if rec else None)
+        km = self.sim/'kappa_cmb_2048_meta.json'
+        if km.exists() and any('kappa_cmb' in str(self.cfg['observables'][o].get('file', '')) for o in observables):
+            m = json.loads(km.read_text())
+            out['kappa_cmb'] = dict(nu_lensing=m.get('nu_lensing', 'omega_m (legacy, unrecorded)'),
+                                    nu_lensing_resolution=m.get('nu_lensing_resolution'), git=m.get('git'))
+        return out
+
+
 def flat(d, prefix=''):
     out = {}
     for k, v in (d or {}).items():
@@ -610,7 +634,8 @@ def run_task(mock, cfg, sets, stats, args, version):
                         config=cfg, code=version, maps_hash=maps_hash(cfg),
                         mean_subtraction_weights={o: (w if w in ('uniform', 'n_source') else file_sha(resolve(w)))
                                                   for o, w in ms.get('weights', {}).items()}, timings=timings, host=os.uname().nodename,
-                        omp_threads=os.environ.get('OMP_NUM_THREADS'), date=time.strftime('%Y-%m-%d %H:%M:%S'))
+                        omp_threads=os.environ.get('OMP_NUM_THREADS'), date=time.strftime('%Y-%m-%d %H:%M:%S'),
+                        mock_provenance=mock.provenance(obs_used))
             entries['meta/json'] = np.asarray(json.dumps(meta, default=str))
             if any(x != REFERENCE for x, _ in items):
                 write_atomic(path, entries)

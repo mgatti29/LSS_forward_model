@@ -417,7 +417,7 @@ def apply_nz_shifts_and_build_shells(
     shells_info,
     renorm="source",
     samples_per_shell=100,
-    partition_method="nnls",
+    partition_method="restrict",
 ):
     """
     Apply redshift shifts to pre-rebinned n(z) arrays, normalize them,
@@ -439,9 +439,10 @@ def apply_nz_shifts_and_build_shells(
     samples_per_shell : int, optional
         Number of samples per shell when building the windows.
     partition_method : str, optional
-        `method` of glass.shells.partition: "nnls" (default, historical production) or "restrict" (each shell
-        weight = the integral of the shifted n(z) over that shell's top-hat window; exact for the
-        non-overlapping unit-weight windows built here, zero weight outside the n(z) support).
+        `method` of glass.shells.partition: "restrict" (default since the 2026-12-23 production baseline: each
+        shell weight = the integral of the shifted n(z) over that shell's top-hat window; exact for the
+        non-overlapping unit-weight windows built here, zero weight outside the n(z) support) or "nnls" (explicit
+        legacy option: the des_decade_v0.4 and earlier productions; use it to reproduce those mocks).
 
     Returns
     -------
@@ -731,7 +732,7 @@ def build_shell_windows_and_partitions(
     redshift: np.ndarray,
     nz: np.ndarray,
     samples_per_shell: int = 100,
-    partition_method: str = "nnls",
+    partition_method: str = "restrict",
 ) -> Tuple[List[glass.shells.RadialWindow], np.ndarray, np.ndarray, np.ndarray]:
     """
     Construct GLASS radial windows for each simulation shell and compute
@@ -926,7 +927,8 @@ class NeutrinoLensingSource:
                      prefactor with the full expansion history, as in glass.ext.pkdgrav).
         'cb_linnu' : delta_lens = f_cb delta_cb + f_nu R(k, z_eff) delta_cb, with R = P_cb,nu / P_cb,cb the linear
                      CAMB ratio at k = (l + 1/2)/chi(z_eff), applied per shell in harmonic space up to the multipole
-                     beyond which f_nu |R| < tol.  (Approximation: CAMB with 3 degenerate nu; R x nonlinear delta_cb.)
+                     beyond which f_nu |R| < tol.  DEPRECATED, diagnostic only: CAMB with 3 degenerate nu (wrong
+                     for normal-hierarchy CLASS files), R x nonlinear delta_cb, not supported by make_kappa_cmb.
         'cb_recnu' : delta_lens = f_cb delta_cb + f_nu(a) delta_nu^rec, with delta_nu^rec the exact phase-matched
                      linear neutrino field of the run (nu_reconstruction.LinearNeutrinoLightcone: iSeed + the run's
                      CLASS file, every massive species with its own density weight), reconstructed once per
@@ -936,13 +938,19 @@ class NeutrinoLensingSource:
                      only where the shell is not identically zero (empty lightcone shells beyond the replicas).
                      nu_isolate (default): the reconstruction runs in a fresh subprocess, so no OpenMP / thread pool
                      state is left in a process that forks worker pools later (libgomp is not fork-safe).
+                     Synthetic shells (`nu_synthetic`: cb-like Gaussian/lognormal fillers without simulation
+                     particles, e.g. the z > 2 shells of the Hypatia layout, statistically independent of the N-body
+                     phases) get the linear response instead: f_nu(a) R(k, a) delta, R = T_ncdm/T_cdm+b of the run's
+                     CLASS file at k = (l + 1/2)/chi(z_eff) (exact in linear theory, where delta_nu = R delta_cb),
+                     up to the multipole beyond which f_nu |R| < tol, for shells with z_eff <= nu_synthetic_zmax.
     Only the lensing source changes: distances, the shell windows, IA tidal fields, source clustering and the
     cosmological labels are untouched.  `skip` lists shell indices passed through unchanged (fields that already
     represent total matter).  Baryonified delta_b shells are cold matter: the nu term is added after baryonification.
     """
 
     def __init__(self, camb_pars, shells, mode='omega_m', nside=None, tol=1e-5, skip=(), sim=None, shell_steps=None,
-                 nu_shells=None, nu_grid=256, nu_nside=256, nu_dr=4.0, nu_isolate=True):
+                 nu_shells=None, nu_grid=256, nu_nside=256, nu_dr=4.0, nu_isolate=True, nu_synthetic=(),
+                 nu_synthetic_zmax=4.0):
         if mode not in NU_LENSING_MODES:
             raise ValueError(f'nu lensing mode must be one of {NU_LENSING_MODES}, not {mode!r}')
         self.mode, self.skip, self.tol = mode, set(int(i) for i in skip), tol
@@ -990,10 +998,28 @@ class NeutrinoLensingSource:
             self.f_cb = self.recon.f_cb                 # CLASS Omega_cdm+b / CAMB omegam (differs from 1 - f_nu,CAMB
             self.f_nu = 1. - self.f_cb                  # by <= 2e-5 relative on the pilot runs)
             recon_meta = self.recon.meta
+            syn = sorted(int(i) for i in nu_synthetic if int(i) not in self.skip and int(i) not in self.nu_step
+                         and float(shells[int(i)].zeff) <= nu_synthetic_zmax)
+            if syn:
+                from .nu_reconstruction import ClassFile
+                if nside is None:
+                    raise ValueError("mode 'cb_recnu' with nu_synthetic shells needs nside")
+                cls = ClassFile(self.recon.class_file, 1., 1.)
+                ell = np.arange(3*nside)
+                rho_m0 = self.omega_m*cls.rho_of_a('crit', 1.0)
+                for i in syn:
+                    a = 1./(1. + float(shells[i].zeff))
+                    k = (ell + 0.5)/(cls.chi_of_a(a)*cls.h)                 # h/Mpc
+                    resp = cls.rho_of_a('ncdm', a)*a**3/rho_m0*cls.nu_over_cb(a, k)
+                    big = np.nonzero(np.abs(resp) >= tol)[0]
+                    if big.size:
+                        self.lmax[i] = int(big[-1])
+                        self.R[i] = resp[:self.lmax[i] + 1]
         self.meta = dict(mode=mode, f_cb=self.f_cb, f_nu=self.f_nu, omega_m=self.omega_m, omega_nu=self.omega_nu,
                          tol=tol, skip=sorted(self.skip), lmax_nu={int(i): v for i, v in self.lmax.items()})
         if recon_meta is not None:
-            self.meta.update(nu_shells=sorted(self.nu_step), reconstruction=recon_meta)
+            self.meta.update(nu_shells=sorted(self.nu_step), nu_synthetic_shells=sorted(self.R),
+                             nu_synthetic_zmax=nu_synthetic_zmax, reconstruction=recon_meta)
 
     def __call__(self, i, delta):
         """Lensing source of shell i (index into `shells`) from its delta_cb map (float64 RING map)."""
@@ -1007,6 +1033,11 @@ class NeutrinoLensingSource:
             out += self.f_nu*hp.alm2map(hp.almxfl(alm, self.R[i]), nside, lmax=lmax)
         elif self.mode == 'cb_recnu' and i in self.nu_step and np.any(delta):
             out += self.recon.map(self.nu_step[i], hp.npix2nside(out.size))
+        elif self.mode == 'cb_recnu' and i in self.R and np.any(delta):      # synthetic shell: linear response
+            nside = hp.npix2nside(out.size)
+            lmax = self.lmax[i]
+            alm = hp.map2alm(np.asarray(delta, dtype=np.float64), lmax=lmax, iter=0, use_pixel_weights=False)
+            out += hp.alm2map(hp.almxfl(alm, self.R[i]), nside, lmax=lmax)
         return out
 
     def born_nu_alm(self, weights):
@@ -1792,6 +1823,10 @@ def make_kappa_cmb(path_simulation, shells, steps, cosmo_bundle, delta_b=None, n
             kappa_dmo += hp.alm2map(alm_nu, nside, lmax=lmax_nu)
         nu_meta = dict(mode=nu_lensing.mode, f_cb=nu_lensing.f_cb,
                        nu_shells=[i for i in base if i in nu_lensing.nu_step], ladder_rescaled=False)
+        if nu_lensing.mode == 'cb_recnu':
+            nu_meta['native_without_nu'] = [i for i in base if i not in nu_lensing.nu_step]
+            if nu_meta['native_without_nu']:
+                print(f"WARNING make_kappa_cmb: native shells {nu_meta['native_without_nu']} carry no linear-nu term")
     z_start = float(np.max(shells[base[-1]].za))
     kappa_dmo += ladder_kappa(pars, z_start, nside, seed=seed, l_exact=l_exact,
                               last_shells=[last[i] for i in keep] or None,

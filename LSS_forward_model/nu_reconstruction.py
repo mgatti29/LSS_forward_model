@@ -22,7 +22,8 @@ Source references (PKDGRAV3 2025 copy /global/homes/m/mgatti/PKDGRAV3plus/pkdgra
   noise whitenoise.cxx:22-130; IC field ic.cxx:411-428 (noise * csmDelta_m), lattice ic.cxx:860-866;
   zeta cosmo.c:1002-1014 (k in h/Mpc, pivot 0.05/Mpc); lightcone pkd.c:346-363, vec2pix_ring64 (pkd.c:2559).
 
-Not applicable to transfer-function-mode runs (achTfFile: total-matter particles); see make_mocks.class_mode_run.
+Not applicable to transfer-function-mode runs (achTfFile: total-matter particles): simulation_convention() and
+resolve_nu_lensing() decide the lensing source per run (production default 'auto').
 """
 import ctypes
 import os
@@ -141,6 +142,100 @@ class ClassFile:
 
     def a_of_chi(self, chi_mpc):
         return np.interp(chi_mpc, self.bg_chi[::-1], self.bg_a[::-1])
+
+    def chi_of_a(self, a):
+        """comoving distance [Mpc] of the CLASS background."""
+        return np.interp(np.log(a), np.log(self.bg_a), self.bg_chi)
+
+    def nu_over_cb(self, a, k):
+        """Linear delta_nu / delta_cb = T_ncdm(k, a) / T_cdm+b(k, a) (all massive species, rho-weighted), k in h/Mpc."""
+        return self.transfer('ncdm', a, k)/self.transfer('cdm+b', a, k)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Simulation convention and the neutrino lensing source of a run (production default: 'auto')
+
+def simulation_convention(sim):
+    """('CLASS' | 'TF', reason) of a PKDGRAV run from its control.par.
+    CLASS: bClass = 1 with achClassFilename (CLASS/CONCEPT HDF5; cdm+b particles, massive nu linear, N-body gauge).
+    TF   : a transfer-function file (achTfFile) and no bClass = 1 (total-matter particles, dOmega0 = Omega_m).
+    Raises FileNotFoundError without control.par and ValueError if neither convention is recognised."""
+    par = Path(sim)/'control.par'
+    if not par.exists():
+        raise FileNotFoundError(f'{par} needed to decide the simulation convention (neutrino lensing source)')
+    txt = par.read_text()
+    code = '\n'.join(line.split('#')[0] for line in txt.splitlines())
+    if re.search(r'^\s*bClass\s*=\s*1\b', code, re.M) and re.search(r'^\s*achClassFilename\s*=', code, re.M):
+        return 'CLASS', 'control.par: bClass = 1 + achClassFilename'
+    if re.search(r'^\s*achTfFile\s*=', code, re.M):
+        return 'TF', 'control.par: achTfFile (transfer-function run, total-matter particles)'
+    raise ValueError(f'{par}: neither bClass = 1 + achClassFilename nor achTfFile; convention unknown')
+
+
+def reconstruction_inputs(sim):
+    """(ok, reason): can the linear-nu lightcone of this CLASS-mode run be reconstructed (cheap checks, no FFT)?"""
+    import h5py
+    sim = Path(sim)
+    try:
+        cp = read_control(sim/'control.par')
+    except OSError as e:
+        return False, f'control.par unreadable ({e})'
+    for k in ('iSeed', 'dBoxSize', 'nGrid', 'dNormalization', 'dSpectral', 'achClassFilename'):
+        if k not in cp:
+            return False, f'control.par lacks {k}'
+    if int(cp.get('bFixedAmpIC', 0)):
+        return False, 'bFixedAmpIC = 1 (fixed-amplitude ICs: not validated for the reconstruction)'
+    if float(cp.get('dRunning', 0.0)) != 0.0:
+        return False, 'dRunning != 0 (not implemented)'
+    if not (sim/'z_values.txt').exists():
+        return False, 'z_values.txt missing'
+    cf = sim/str(cp['achClassFilename'])
+    if not cf.exists():
+        return False, f'CLASS file {cf} missing'
+    try:
+        with h5py.File(cf, 'r') as f:
+            pert, bg = f['perturbations'], f['background']
+            ncdm = [n for n in pert if n.startswith('delta_ncdm[')]
+            if not ncdm:
+                return False, f'{cf.name}: no perturbations/delta_ncdm[i]'
+            miss = [f'perturbations/{n}' for n in ('delta_cdm+b', 'a', 'k') if n not in pert]
+            miss += [f'background/{n}' for n in ['a', 'H', 'rho_crit'] + [f'rho_{n[6:]}' for n in ncdm] if n not in bg]
+            if miss:
+                return False, f'{cf.name}: missing {miss}'
+            if not all(f'Omega_{n[6:]}' in bg.attrs for n in ncdm) or 'Omega_cdm+b' not in bg.attrs:
+                return False, f'{cf.name}: background attrs lack Omega_cdm+b / Omega_ncdm[i]'
+    except OSError as e:
+        return False, f'{cf.name} unreadable ({e})'
+    return True, f'iSeed {int(cp["iSeed"])}, {cf.name}, {len(ncdm)} ncdm species'
+
+
+NU_LENSING_REQUESTS = ('auto', 'omega_m', 'cb', 'cb_recnu', 'cb_linnu')
+
+
+def resolve_nu_lensing(sim, requested='auto'):
+    """Lensing-source mode actually used for SIM and why.
+
+    auto (production default): TF runs -> 'omega_m' (the total-matter particles are the full source; never the CLASS
+    correction); CLASS runs -> 'cb_recnu' when reconstruction_inputs() passes, else 'cb' (Omega_cb-only fallback,
+    flagged).  Explicit requests are honoured, except that a CLASS-type request on a TF run is an error.
+    Returns (mode, info) with info = dict(requested, mode, convention, convention_reason, fallback, reason)."""
+    if requested not in NU_LENSING_REQUESTS:
+        raise ValueError(f'nu lensing request must be one of {NU_LENSING_REQUESTS}, not {requested!r}')
+    conv, why = simulation_convention(sim)
+    info = dict(requested=requested, convention=conv, convention_reason=why, fallback=False)
+    if conv == 'TF':
+        if requested not in ('auto', 'omega_m'):
+            raise RuntimeError(f'{sim}: --nu-lensing {requested} applies only to CLASS-mode (cdm+b particle) runs; this '
+                               'run uses a transfer-function file (total-matter particles), for which omega_m is the '
+                               'consistent source')
+        return 'omega_m', dict(info, mode='omega_m', reason='TF run: total-matter source')
+    if requested != 'auto':
+        return requested, dict(info, mode=requested, reason='explicit request')
+    ok, rwhy = reconstruction_inputs(sim)
+    if ok:
+        return 'cb_recnu', dict(info, mode='cb_recnu', reason=f'CLASS run, reconstruction inputs present ({rwhy})')
+    return 'cb', dict(info, mode='cb', fallback=True,
+                      reason=f'CLASS run without reconstruction inputs ({rwhy}): Omega_cb-only fallback (no nu term)')
 
 
 def _kgrid(N):

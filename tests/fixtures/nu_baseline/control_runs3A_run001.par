@@ -1,0 +1,72 @@
+import math
+
+achOutName      = "run"
+
+# Memory and performance
+bMemUnordered   = 1    # iOrder replaced by potential and group id
+bNewKDK         = 1    # No accelerations in the particle, dual tree possible
+bDualTree       = 1    # Use two trees
+
+
+# Simulation Mode
+# ---------------
+
+# Initial Condition
+dBoxSize        = 1250       # Mpc/h
+nGrid           = 1350       # Simulation has nGrid^3 particles
+b2LPT           = 1          # second order IC
+iSeed           = 4577        # Random seed
+dRedFrom        = 49         # Starting redshift
+
+# Linear theory
+# -------------
+nGridLin         = 337
+dSpectral        = 0.9794718100796282
+
+# Cosmology
+achTfFile       = "./transfer_function_3A_001.txt"
+dOmega0         = 0.3180055039624181    # 1-dOmegaDE
+dOmegaDE        = 0.6819944960375819    # Equal to Omega_fld in transfer function
+dSigma8         = 0.7720286471637999
+w0              = math.cos(math.pi) * 0.8662315954649313  # -0.8662315954649313
+wa              = math.cos(math.pi) * 0.5881997404287861  # -0.5881997404287861
+h               = 0.6846611034161963
+
+iStartStep      = 0
+nSteps          = 100
+dRedTo          = 0
+
+# Lightcone 
+bLightCone      = 1    # Output a lightcone
+nSideHealpix    = 4096 # NSide for output lightcone healpix maps.
+
+# Logging/Output
+iLogInterval    = 1
+iOutInterval    = 1
+#iCheckInterval = 10
+bDoDensity      = 0
+bVDetails       = 1
+dHubble0        = math.sqrt(math.pi*8/3)
+
+bOverwrite      = 1
+bParaRead       = 1    # Read in parallel
+bParaWrite      = 0    # Write in parallel (does not work on all file systems)
+#nParaRead      = 8    # Limit number of simultaneous readers to this
+#nParaWrite     = 8    # Limit number of simultaneous writers to this
+
+# Cosmological Simulation
+bComove         = 1     # Use comoving coordinates
+bPeriodic       = 1     # with a periodic box
+bEwald          = 1     # enable Ewald periodic boundaries
+
+# Accuracy Parameters
+bEpsAccStep     = 1       # Choose eps/a timestep criteria
+dTheta          = 0.40    # accuracy of forces for z > 20
+dTheta20        = 0.55    # accuracy of forces for z > 2
+dTheta2         = 0.70    # accuracy of forces for z <= 2
+
+# Halo Finding
+bFindGroups     = 1
+dTau            = 0.2 / nGrid
+nMinMembers     = 10
+

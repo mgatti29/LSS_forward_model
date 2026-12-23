@@ -1,0 +1,10 @@
+{
+ "ngal": "fb6ad8069b49b74d6e843534dde87b20",
+ "zeff": "271ec6cdb85bd71f141a4ced8282bf1b",
+ "ngal_sum": 3.9999999996094857,
+ "n_shells": 100,
+ "fields_gamma": "cfca899b09a61ba6ef9569b553942a14",
+ "fields_kappa": "717c2e5cfe9b916396945deddfd4fdbc",
+ "default_partition": "nnls (no option)",
+ "python": "/global/cfs/cdirs/m5099/env/pyccl_env/bin/python"
+}
