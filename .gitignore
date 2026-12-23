@@ -20,3 +20,4 @@ venv/
 .DS_Store
 *.swp
 *.swo
+LSS_forward_model/nu_reconstruction_src/build/

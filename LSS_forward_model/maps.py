@@ -911,7 +911,7 @@ def make_TT_from_delta(IA_array, delta_array, delta_chi=1.,clip = True):
     return np.array(TT_array)
 
     
-NU_LENSING_MODES = ('omega_m', 'cb', 'cb_linnu')
+NU_LENSING_MODES = ('omega_m', 'cb', 'cb_linnu', 'cb_recnu')
 
 
 class NeutrinoLensingSource:
@@ -926,13 +926,21 @@ class NeutrinoLensingSource:
                      prefactor with the full expansion history, as in glass.ext.pkdgrav).
         'cb_linnu' : delta_lens = f_cb delta_cb + f_nu R(k, z_eff) delta_cb, with R = P_cb,nu / P_cb,cb the linear
                      CAMB ratio at k = (l + 1/2)/chi(z_eff), applied per shell in harmonic space up to the multipole
-                     beyond which f_nu |R| < tol.
+                     beyond which f_nu |R| < tol.  (Approximation: CAMB with 3 degenerate nu; R x nonlinear delta_cb.)
+        'cb_recnu' : delta_lens = f_cb delta_cb + f_nu(a) delta_nu^rec, with delta_nu^rec the exact phase-matched
+                     linear neutrino field of the run (nu_reconstruction.LinearNeutrinoLightcone: iSeed + the run's
+                     CLASS file, every massive species with its own density weight), reconstructed once per
+                     simulation in RAM (grid nu_grid^3, rays at nu_nside, harmonically upsampled), f_cb and
+                     f_nu(a) = rho_nu(a) a^3/rho_crit,0 from the CLASS file over the CAMB omegam of the prefactor.
+                     The nu term is added only to the shells in `nu_shells` (shells with simulation particles) and
+                     only where the shell is not identically zero (empty lightcone shells beyond the replicas).
     Only the lensing source changes: distances, the shell windows, IA tidal fields, source clustering and the
     cosmological labels are untouched.  `skip` lists shell indices passed through unchanged (fields that already
-    represent total matter).
+    represent total matter).  Baryonified delta_b shells are cold matter: the nu term is added after baryonification.
     """
 
-    def __init__(self, camb_pars, shells, mode='omega_m', nside=None, tol=1e-5, skip=()):
+    def __init__(self, camb_pars, shells, mode='omega_m', nside=None, tol=1e-5, skip=(), sim=None, shell_steps=None,
+                 nu_shells=None, nu_grid=256, nu_nside=256, nu_dr=4.0):
         if mode not in NU_LENSING_MODES:
             raise ValueError(f'nu lensing mode must be one of {NU_LENSING_MODES}, not {mode!r}')
         self.mode, self.skip, self.tol = mode, set(int(i) for i in skip), tol
@@ -942,6 +950,7 @@ class NeutrinoLensingSource:
         self.f_nu = self.omega_nu/self.omega_m
         self.f_cb = 1. - self.f_nu
         self.lmax, self.R = {}, {}
+        self.recon, self.nu_step = None, {}
         if mode == 'cb_linnu' and self.f_nu > 0:
             import camb
             if nside is None:
@@ -965,8 +974,23 @@ class NeutrinoLensingSource:
                 if big.size:
                     self.lmax[i] = int(big[-1])
                     self.R[i] = R[:self.lmax[i] + 1]
+        recon_meta = None
+        if mode == 'cb_recnu':
+            from .nu_reconstruction import LinearNeutrinoLightcone
+            if sim is None or shell_steps is None:
+                raise ValueError("mode 'cb_recnu' needs sim (simulation directory) and shell_steps (step of each shell)")
+            use = sorted(int(i) for i in (range(len(shells)) if nu_shells is None else nu_shells)
+                         if int(i) not in self.skip)
+            self.nu_step = {i: int(shell_steps[i]) for i in use}
+            self.recon = LinearNeutrinoLightcone(sim, sorted(set(self.nu_step.values())), grid=nu_grid,
+                                                 nside=nu_nside, dr=nu_dr, omega_m_norm=self.omega_m)
+            self.f_cb = self.recon.f_cb                 # CLASS Omega_cdm+b / CAMB omegam (differs from 1 - f_nu,CAMB
+            self.f_nu = 1. - self.f_cb                  # by <= 2e-5 relative on the pilot runs)
+            recon_meta = self.recon.meta
         self.meta = dict(mode=mode, f_cb=self.f_cb, f_nu=self.f_nu, omega_m=self.omega_m, omega_nu=self.omega_nu,
                          tol=tol, skip=sorted(self.skip), lmax_nu={int(i): v for i, v in self.lmax.items()})
+        if recon_meta is not None:
+            self.meta.update(nu_shells=sorted(self.nu_step), reconstruction=recon_meta)
 
     def __call__(self, i, delta):
         """Lensing source of shell i (index into `shells`) from its delta_cb map (float64 RING map)."""
@@ -978,7 +1002,21 @@ class NeutrinoLensingSource:
             lmax = self.lmax[i]
             alm = hp.map2alm(np.asarray(delta, dtype=np.float64), lmax=lmax, iter=0, use_pixel_weights=False)
             out += self.f_nu*hp.alm2map(hp.almxfl(alm, self.R[i]), nside, lmax=lmax)
+        elif self.mode == 'cb_recnu' and i in self.nu_step and np.any(delta):
+            out += self.recon.map(self.nu_step[i], hp.npix2nside(out.size))
         return out
+
+    def born_nu_alm(self, weights):
+        """sum_i w_i f_nu(a_i) alm(delta_nu,i) over the shells i of WEIGHTS {shell index: w} that carry the nu term
+        ('cb_recnu'; None for the other modes): the linear-nu part of a Born convergence (lmax = recon.lmax)."""
+        if self.mode != 'cb_recnu':
+            return None
+        steps = {}
+        for i, w in weights.items():
+            if int(i) in self.nu_step:
+                st = self.nu_step[int(i)]
+                steps[st] = steps.get(st, 0.) + float(w)
+        return self.recon.weighted_alm(steps)
 
 
 def iter_lensing_fields(density, shells, camb_pars, nside_maps, *,
@@ -1643,7 +1681,7 @@ def fork_pool(nproc):
 
 
 def make_kappa_cmb(path_simulation, shells, steps, cosmo_bundle, delta_b=None, nside=2048, z_born=2.0,
-                   z_baryon=1.5, ell_edge=100, l_exact=0, seed=None, nproc=16):
+                   z_baryon=1.5, ell_edge=100, l_exact=0, seed=None, nproc=16, nu_lensing=None):
     """
     Noiseless CMB lensing convergence (Born, source at z = 1100) at NSIDE `nside`, ell <= 2 nside:
 
@@ -1691,6 +1729,12 @@ def make_kappa_cmb(path_simulation, shells, steps, cosmo_bundle, delta_b=None, n
         Ladder seed.
     nproc : int
         Processes reading the native shells.
+    nu_lensing : NeutrinoLensingSource or None
+        Lensing source of the NATIVE (N-body, z < z_born) part only: mode 'cb' scales it (DMO counts, Delta_b and
+        the edge transfer term) by f_cb; 'cb_recnu' also adds sum_i q_i f_nu(a_i) delta_nu,i over the native shells
+        that carry the reconstructed nu term (ell <= 3 nu_nside - 1).  The coshirex ladder (z > z_born) is CAMB
+        total matter and is never rescaled (no double counting).  None or 'omega_m': historical (bit-identical).
+        'cb_linnu' is not supported here.
 
     Returns
     -------
@@ -1703,6 +1747,12 @@ def make_kappa_cmb(path_simulation, shells, steps, cosmo_bundle, delta_b=None, n
     pars = cosmo_bundle['pars_camb']
     base = [i for i in range(len(shells)) if np.max(shells[i].za) <= z_born + 1e-6]
     q = born_weights([shells[i] for i in base], pars)
+    nu_active = nu_lensing is not None and nu_lensing.mode != 'omega_m'
+    if nu_active and nu_lensing.mode == 'cb_linnu':
+        raise NotImplementedError("make_kappa_cmb: nu_lensing mode 'cb_linnu' is not supported (use 'cb' or 'cb_recnu')")
+    if nu_active:
+        q_native = np.asarray(q, dtype=np.float64)
+        q = q_native*nu_lensing.f_cb               # cold-matter part of the native shells (counts, Delta_b, edge term)
     nside_lo = hp.npix2nside(next(iter(delta_b.values())).shape[1]) if delta_b else 0
     bary = [i for i in base if delta_b and np.min(shells[i].za) < z_baryon]
     if delta_b and len(delta_b) > 1:              # shells outside the baryonification are identical in all draws
@@ -1731,12 +1781,22 @@ def make_kappa_cmb(path_simulation, shells, steps, cosmo_bundle, delta_b=None, n
                 for label, fields in delta_b.items():
                     diff[label] += w*(np.asarray(fields[i], dtype=np.float64) - d_lo)
 
+    nu_meta = None
+    if nu_active:
+        alm_nu = nu_lensing.born_nu_alm({i: w for i, w in zip(base, q_native)})
+        if alm_nu is not None:
+            lmax_nu = hp.Alm.getlmax(alm_nu.size)
+            kappa_dmo += hp.alm2map(alm_nu, nside, lmax=lmax_nu)
+        nu_meta = dict(mode=nu_lensing.mode, f_cb=nu_lensing.f_cb,
+                       nu_shells=[i for i in base if i in nu_lensing.nu_step], ladder_rescaled=False)
     z_start = float(np.max(shells[base[-1]].za))
     kappa_dmo += ladder_kappa(pars, z_start, nside, seed=seed, l_exact=l_exact,
                               last_shells=[last[i] for i in keep] or None,
                               last_windows=[shells[i] for i in keep] or None)
     kappa = {'dmo': kappa_dmo.astype(np.float32)}
     meta = dict(z_start=z_start, native_shells=base, baryon_shells=bary, transfer={})
+    if nu_meta is not None:
+        meta['nu_lensing'] = nu_meta
     if not bary:
         return kappa, meta
 

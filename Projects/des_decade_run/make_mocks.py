@@ -124,6 +124,7 @@ FLOAT32 = {'outputs'}                           # --float32: arrays stored in si
 SAVE_EXTRA = set()                              # --save-extra: noiseless (g1_map, g2_map), noise (e1n, e2n)
 PARTITION_METHOD = 'nnls'                       # --partition-method: glass.shells.partition method (test option)
 NU_LENSING = 'omega_m'                          # --nu-lensing: lensing source of the cb shells (test option)
+NU_RECON = dict(nu_grid=256, nu_nside=256, nu_dr=4.0)   # --nu-grid/--nu-nside/--nu-dr: cb_recnu reconstruction
 
 
 LOG_TAG = ['']                                  # simulation being processed (several per process with --workers)
@@ -376,6 +377,45 @@ def class_mode_run(sim):
         raise FileNotFoundError(f'{par} needed to decide the neutrino lensing source')
     txt = par.read_text()
     return bool(_re.search(r'^\s*bClass\s*=\s*1', txt, _re.M)) and 'achClassFilename' in txt
+
+
+def particle_shells(sim, out, shells, steps):
+    """Shell indices whose lightcone step has a simulation particle file (Gower St particles_{s}_4096.parquet or
+    run.NNNNN.lightcone.npy, in the simulation directory or the extracted out/_lightcone); without any (Hypatia
+    mocks stage after --cleanup) the native shells z <= 2 that the baryons stage extracts (kappa_steps).  Empty
+    (all-zero) shells are excluded later, per map."""
+    have = [i for i, s in enumerate(steps)
+            if any((d/f'particles_{int(s)}_4096.parquet').exists() or (d/f'run.{int(s):05d}.lightcone.npy').exists()
+                   for d in (sim, out/'_lightcone'))]
+    if have:
+        return have, 'particle files'
+    native = set(kappa_steps(shells, steps))
+    return [i for i, s in enumerate(steps) if int(s) in native], 'kappa_steps (z <= 2): no particle files found'
+
+
+def make_nu_source(sim, out, cosmo_bundle, shells, steps, timings):
+    """NeutrinoLensingSource of --nu-lensing (once per simulation); timing and RSS of its construction recorded."""
+    kw = {}
+    if NU_LENSING == 'cb_recnu':
+        nu_shells, how = particle_shells(sim, out, shells, steps)
+        kw = dict(sim=sim, shell_steps=[int(s) for s in steps], nu_shells=nu_shells, **NU_RECON)
+        log(f'cb_recnu: linear nu reconstructed on {len(nu_shells)} shells ({how}), {NU_RECON}')
+    rss0 = _rss_gb()
+    t0 = time.time()
+    source = NeutrinoLensingSource(cosmo_bundle['pars_camb'], shells, mode=NU_LENSING, nside=NSIDE, **kw)
+    timings['nu_source_init'] = time.time() - t0
+    timings['nu_source_rss_gb'] = dict(before=rss0, after=_rss_gb(), maxrss_self=maxrss_gb()['self'])
+    if source.recon is not None:
+        timings['nu_reconstruction'] = source.recon.timing
+        log(f'cb_recnu: reconstruction {json.dumps({k: round(v, 2) for k, v in source.recon.timing.items()})} s, '
+            f'f_cb {source.f_cb:.6f}, RSS {rss0:.1f} -> {_rss_gb():.1f} GB')
+    return source
+
+
+def _rss_gb():
+    """Current resident set size of this process, GB."""
+    with open('/proc/self/statm') as f:
+        return int(f.read().split()[1])*os.sysconf('SC_PAGE_SIZE')/2**30
 
 
 def shells_for(sample, nuisance, shells_info):
@@ -779,7 +819,7 @@ def delta_b_paths(sim, out, baryons):
 
 
 def make_baryons(sim, out, args, sims_parameters, cosmo_bundle, shells_info, shells, steps, sim_id, halo_catalog,
-                 timings):
+                 timings, nu_source=None):
     """Baryon stage: the lightcone shells z <= 2 (extracted from the run tarball if needed, deleted after use with
     --cleanup), the baryonified density of every missing draw (one pass over the shells for all draws; halos
     M_FoF > 10^13 Msun, z < 1 from the IA halo lightcone), then kappa_CMB, which uses them."""
@@ -794,7 +834,9 @@ def make_baryons(sim, out, args, sims_parameters, cosmo_bundle, shells_info, she
     t0 = time.time()
     names = [f'run.{s:05d}.lightcone.npy' for s in kappa_steps(shells, steps)]
     lc_dir, lc_job = sim, None
-    if not all((sim/n).exists() for n in names):
+    # Gower St NERSC layout: particles_{step}_4096.parquet (read by the same readers as run.NNNNN.lightcone.npy)
+    if not all((sim/n).exists() or (sim/f'particles_{s}_4096.parquet').exists()
+               for n, s in zip(names, kappa_steps(shells, steps))):
         if args.lightcone_tar is None:
             raise FileNotFoundError('no lightcone shells: pass --lightcone-tar or --tar-root')
         lc_dir = out/'_lightcone'
@@ -834,8 +876,9 @@ def make_baryons(sim, out, args, sims_parameters, cosmo_bundle, shells_info, she
         for b in args.baryons:
             delta_b_used[b] = check_delta_b(dens_paths[b], args, halo_catalog)
             delta_b[b] = np.load(dens_paths[b], mmap_mode='r')
+        kw = {} if nu_source is None else dict(nu_lensing=nu_source)     # test option (None: production call)
         kappa, meta = make_kappa_cmb(str(lc_dir), shells, steps, cosmo_bundle, delta_b=delta_b or None,
-                                     seed=stable_seed(sim_id, 'kappa_cmb'), nproc=min(16, NPROC))
+                                     seed=stable_seed(sim_id, 'kappa_cmb'), nproc=min(16, NPROC), **kw)
         meta['delta_b_halo_lightcone'] = {str(b): s for b, s in delta_b_used.items()}
         for k, m in kappa.items():
             np.save(out/f'kappa_cmb_2048_{"dmo" if k == "dmo" else f"b{k}"}.npy', m)
@@ -924,6 +967,15 @@ def process_sim(sim, args, samples, out=None, sim_id=None):
     shells_info = recover_shell_info(str(sim/'z_values.txt'), max_z=49)
     shells, _, _ = build_shells(shells_info)
     steps = np.asarray(shells_info['Step'])[::-1]
+    if NU_LENSING != 'omega_m' and not class_mode_run(sim):
+        raise RuntimeError(f'{sim}: --nu-lensing {NU_LENSING} applies only to CLASS-mode (cdm+b particle) runs; this run '
+                           'uses a transfer-function file (total-matter particles), for which omega_m is consistent')
+    nu_cache = {}
+
+    def nu_source_for(timings):           # built once per simulation (test option; production: omega_m, no cost)
+        if 'source' not in nu_cache:
+            nu_cache['source'] = make_nu_source(sim, out, cosmo_bundle, shells, steps, timings)
+        return nu_cache['source']
     sim_args = copy.copy(args)
     if args.tar_root is not None:          # per-simulation tarballs: TAR_ROOT/runNNN{.fof,}.tar.gz
         sim_args.fof_tar = args.fof_tar or args.tar_root/f'{sim.name}.fof.tar.gz'
@@ -939,7 +991,8 @@ def process_sim(sim, args, samples, out=None, sim_id=None):
     if 'baryons' in stages:
         timings = {}
         make_baryons(sim, out, sim_args, sims_parameters, cosmo_bundle, shells_info, shells, steps, sim_id,
-                     halo_catalog, timings)
+                     halo_catalog, timings,
+                     nu_source=None if NU_LENSING == 'omega_m' or args.no_kappa_cmb else nu_source_for(timings))
         stage_done(out, 'baryons', sim, sim_id, timings)
     if 'tsz' in stages:
         if not halo_catalog.exists():
@@ -959,10 +1012,7 @@ def process_sim(sim, args, samples, out=None, sim_id=None):
     t_mocks = time.time()
     scn = args.sc_signature['sc_noise_norm']             # SC noise normalisation of the prescription (None: historical)
     provenance = dict(sim_id=sim_id, git=git_hash(), float32=sorted(FLOAT32), save_extra=sorted(SAVE_EXTRA))
-    if NU_LENSING != 'omega_m' and not class_mode_run(sim):
-        raise RuntimeError(f'{sim}: --nu-lensing {NU_LENSING} applies only to CLASS-mode (cdm+b particle) runs; this run '
-                           'uses a transfer-function file (total-matter particles), for which omega_m is consistent')
-    nu_source = NeutrinoLensingSource(cosmo_bundle['pars_camb'], shells, mode=NU_LENSING, nside=NSIDE)
+    nu_source = nu_source_for(timings)
     if PARTITION_METHOD != 'nnls' or NU_LENSING != 'omega_m':        # test options: recorded only when not default
         provenance.update(partition_method=PARTITION_METHOD, nu_lensing=nu_source.meta)
 
@@ -1247,9 +1297,14 @@ def main():
     ap.add_argument('--partition-method', choices=['nnls', 'restrict'], default='nnls',
                     help='TEST OPTION: glass.shells.partition method of the shell weights (lensing, SC, IA). '
                          'Default nnls = production.  Use a separate --out-root.')
-    ap.add_argument('--nu-lensing', choices=['omega_m', 'cb', 'cb_linnu'], default='omega_m',
-                    help='TEST OPTION: lensing source of the cb density shells (maps.NeutrinoLensingSource). '
-                         'Default omega_m = production.  Use a separate --out-root.')
+    ap.add_argument('--nu-lensing', choices=['omega_m', 'cb', 'cb_linnu', 'cb_recnu'], default='omega_m',
+                    help='TEST OPTION: lensing source of the cb density shells (maps.NeutrinoLensingSource; cb_recnu: '
+                         'f_cb delta_cb + exact phase-matched linear nu, CLASS-mode runs only).  Also applied to the '
+                         'native z <= 2 part of kappa_CMB (cb, cb_recnu).  Default omega_m = production.  Use a '
+                         'separate --out-root.')
+    ap.add_argument('--nu-grid', type=int, default=256, help='cb_recnu: FFT grid of the nu reconstruction')
+    ap.add_argument('--nu-nside', type=int, default=256, help='cb_recnu: NSIDE of the ray-traced nu maps')
+    ap.add_argument('--nu-dr', type=float, default=4.0, help='cb_recnu: radial ray step [Mpc/h]')
     args = ap.parse_args()
     global SC_CFG
     SC_CFG = json.loads((args.sc_priors or CONFIG/SC_CONFIGS[args.sc_prescription]).read_text())
@@ -1258,13 +1313,14 @@ def main():
     args.sc_signature = dict(prescription=SC_CFG.get('prescription', 'custom'), sc_noise_norm=sc_noise_norm,
                              decade_fd_mask=bool(use_fd_mask), sc_config=SC_CFG)
 
-    global NPROC, FLOAT32, SAVE_EXTRA, PARTITION_METHOD, NU_LENSING
+    global NPROC, FLOAT32, SAVE_EXTRA, PARTITION_METHOD, NU_LENSING, NU_RECON
     FLOAT32, SAVE_EXTRA = set(args.float32), set(args.save_extra)
     PARTITION_METHOD, NU_LENSING = args.partition_method, args.nu_lensing
+    NU_RECON = dict(nu_grid=args.nu_grid, nu_nside=args.nu_nside, nu_dr=args.nu_dr)
     if (PARTITION_METHOD, NU_LENSING) != ('nnls', 'omega_m') and not (args.out or args.out_root):
         ap.error('--partition-method/--nu-lensing test options need --out or --out-root (never write into the sims)')
-    if NU_LENSING != 'omega_m' and not args.no_kappa_cmb:
-        ap.error('--nu-lensing is not implemented for kappa_CMB yet: add --no-kappa-cmb')
+    if NU_LENSING == 'cb_linnu' and not args.no_kappa_cmb:
+        ap.error('--nu-lensing cb_linnu is not implemented for kappa_CMB: add --no-kappa-cmb (cb, cb_recnu are)')
     log('package', git_hash())          # fixed at start (forked workers inherit it)
     sims = list(args.sims)
     if args.manifest:
