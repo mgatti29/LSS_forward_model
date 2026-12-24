@@ -49,9 +49,13 @@ def build_libraries(force=False):
     """Compile libpkdnoise.so and libproject.so (idempotent; atomic rename so concurrent builders are safe)."""
     d = _libdir()
     out = {}
-    jobs = {'pkdnoise': (['g++', '-O3', '-fopenmp', '-fPIC', '-shared', '-x', 'c++', str(SRC/'pkdnoise.cpp'),
+    extra_cflags = os.environ.get('LFM_CFLAGS', '').split()
+    extra_cxxflags = os.environ.get('LFM_CXXFLAGS', os.environ.get('LFM_CFLAGS', '')).split()
+    jobs = {'pkdnoise': (['g++', '-O3', '-fopenmp', '-fPIC', '-shared'] + extra_cxxflags +
+                         ['-x', 'c++', str(SRC/'pkdnoise.cpp'),
                           '-x', 'c', str(SRC/'RngStream.c')], 'libpkdnoise.so'),
-            'project': (['gcc', '-O3', '-fopenmp', '-fPIC', '-shared', str(SRC/'project.c')], 'libproject.so')}
+            'project': (['gcc', '-O3', '-fopenmp', '-fPIC', '-shared', '-std=gnu99'] + extra_cflags +
+                        [str(SRC/'project.c')], 'libproject.so')}
     for name, (cmd, lib) in jobs.items():
         target = d/lib
         if force or not target.exists():
