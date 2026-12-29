@@ -1,0 +1,15 @@
+{
+  "site": "hypatia",
+  "lfm_path": "${HOME}/LSS_forward_model_production",
+  "workdir": "${SCRATCH}/nbody_appendix",
+  "figdir": "${SCRATCH}/nbody_appendix/figures",
+  "nz_file": "${SCRATCH}/nbody_appendix/inputs/nz_nbval_v1.npz",
+  "nz_sha256": "5c9b3e31db15acce0f39f178f6cbe24a16a6c982b9505d6c2d0d5ef17816d176",
+  "python": "${HOME}/envs/lfm/bin/python",
+  "goku_python": "${HOME}/envs/goku/bin/python",
+  "params_csv": "${SCRATCH}/nbody_appendix/inputs/gowerstreet_params.csv",
+  "sim_template": "/path/to/GowerStreet/{suite}/{run}",
+  "hw_dir": null,
+  "fs2_dir": null,
+  "fs2_class": null
+}

@@ -1,0 +1,15 @@
+{
+  "site": "nersc",
+  "lfm_path": "/pscratch/sd/m/mgatti/lfm_nu_release_val",
+  "workdir": "/pscratch/sd/m/mgatti/nbody_appendix_20261229",
+  "figdir": "/global/u2/m/mgatti/LSS_forward_model/Projects/des_decade_paper/figures",
+  "nz_file": "/global/cfs/cdirs/m5099/des_decade_run_outputs/nbody_appendix/inputs/nz_nbval_v1.npz",
+  "nz_sha256": "5c9b3e31db15acce0f39f178f6cbe24a16a6c982b9505d6c2d0d5ef17816d176",
+  "python": "/global/cfs/cdirs/m5099/env/pyccl_env/bin/python",
+  "goku_python": "/pscratch/sd/m/mgatti/nbody_appendix_20261229/goku_venv/bin/python",
+  "params_csv": "/global/cfs/cdirs/m5099/des_decade_run_outputs/labels/gowerstreet_master_46389e9/gowerstreet_params.csv",
+  "sim_template": "/global/cfs/cdirs/m5099/GowerSt2/{suite}/{run}",
+  "hw_dir": "/global/u2/m/mgatti/LSS_forward_model/Projects/hydro_wl_mocks",
+  "fs2_dir": "/global/cfs/cdirs/m5099/FS2",
+  "fs2_class": "/global/cfs/cdirs/m5099/GowerSt2/Fiducial/1_big/class_processed_V14_014.hdf5"
+}
