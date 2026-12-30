@@ -4,7 +4,11 @@
   python make_tasks.py sel.json --nproc 16 > tasks.txt
 One line per run: gower --sim <sim_template.format(suite, run)> --out out/hyp_<suite>_<run>.npz --nproc N
 Runs whose directory or density products do not exist are reported on stderr and skipped (nothing is guessed).
+Runs whose control.par box (dBoxSize, nGrid) differs from the large box 1250 Mpc/h, 1350^3 are skipped too: at NERSC the
+runsU/runsV directories hold 500 Mpc/h, 1000^3 runs with the same seeds and parameters that the label catalogue lists
+as large boxes (found 2026-12-30), so the catalogue's box columns are not trusted.
 """
+import re
 import argparse
 import json
 import sys
@@ -30,6 +34,13 @@ def main():
         sim = Path(tmpl.format(suite=r['suite'], run=r['run']))
         if not (sim/'control.par').exists():
             print(f'missing {sim} (no control.par): skipped', file=sys.stderr)
+            continue
+        cp = (sim/'control.par').read_text()
+        box = (float(re.search(r'^\s*dBoxSize\s*=\s*([0-9.eE+]+)', cp, re.M).group(1)),
+               int(float(re.search(r'^\s*nGrid\s*=\s*([0-9.eE+]+)', cp, re.M).group(1))))
+        if box != (1250.0, 1350):
+            print(f'{sim}: control.par box {box[0]:g} Mpc/h, {box[1]}^3 is not the large box (1250, 1350^3): skipped',
+                  file=sys.stderr)
             continue
         if not ((sim/'delta_1024.npy').exists() or any(sim.glob('particles_*_4096.parquet'))
                 or any(sim.glob('run.*.lightcone.npy'))):

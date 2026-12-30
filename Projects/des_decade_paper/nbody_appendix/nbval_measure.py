@@ -264,6 +264,15 @@ def nu_maps(S, shells):
     return None, dict(mode=S['nu_mode'], f_cb=1.0)
 
 
+def gower_nbar_local(sim):
+    """(nGrid/dBoxSize)^3 [(h/Mpc)^3] from the run's control.par."""
+    import re
+    cp = (Path(sim)/'control.par').read_text()
+    ng = float(re.search(r'^\s*nGrid\s*=\s*([0-9.eE+]+)', cp, re.M).group(1))
+    L = float(re.search(r'^\s*dBoxSize\s*=\s*([0-9.eE+]+)', cp, re.M).group(1))
+    return (ng/L)**3
+
+
 # ----------------------------------------------------------------------------------------------------- main
 def measure(S, samples, nproc):
     from LSS_forward_model.maps import build_shell_windows_and_partitions, compute_lensing_fields, integrate_field
@@ -274,6 +283,10 @@ def measure(S, samples, nproc):
                          provenance=prov, nz=nzprov, conventions=measure_conventions(), conventions_sha=measure_sha(),
                          nside=NSIDE, lmax=LMAX, zcut=ZCUT, partition=PARTITION,
                          sp={k: v for k, v in S['sp'].items() if isinstance(v, (int, float, str))}))
+    if S['kind'] == 'gower':              # theory inputs travel with the output (comparison at another site)
+        import nbval_theory as T
+        out['meta']['theory_cosmo'] = T.cosmo_from_sim(S['sim'])
+        out['meta']['nbar'] = gower_nbar_local(S['sim'])
     t0 = time.time()
     shells, steps, zeff, _ = build_shell_windows_and_partitions(S['info'], nzs[samples[0]][0], nzs[samples[0]][1],
                                                                 partition_method=PARTITION)

@@ -100,64 +100,313 @@ def summary(sample='DESY6'):
     return out
 
 
-def fig_numerical(sample='DESY6', ref=REF, fname='nbody_numerical_accuracy'):
-    import matplotlib.pyplot as plt
-    d, idx = load()
-    ell = d['ell']
-    fid = rows_of(idx, sample, lambda r: r['name'].startswith('fid_'))
-    by = {r['name']: r for r in idx['rows'] if r['sample'] == sample}
-    fig, ax = plt.subplots(2, 4, figsize=(7.2, 3.6), sharex=True, sharey='row', gridspec_kw=dict(hspace=0.08, wspace=0.06))
-    lsel = (ell >= 30)
-    for b in range(4):
-        R = np.array([ratio(d, r, b, ref) for r in fid])
-        mu, sd = R.mean(0), R.std(0, ddof=1)
-        a = ax[0, b]
-        a.fill_between(ell, 100*(mu - sd/np.sqrt(len(R)) - 1), 100*(mu + sd/np.sqrt(len(R)) - 1), color=COL['gower'],
-                       alpha=0.35, lw=0)
-        a.plot(ell, 100*(mu - 1), color=COL['gower'], lw=1.3, label=f'Gower St ({len(R)} boxes)')
-        if 'fs2' in by:
-            f = ratio(d, by['fs2'], b, ref)
-            a.fill_between(ell, 100*(f - sd - 1), 100*(f + sd - 1), color=COL['flagship'], alpha=0.18, lw=0)
-            a.plot(ell, 100*(f - 1), color=COL['flagship'], lw=1.3, label='Flagship 2')
-            dr = mu/f
-            a.plot(ell, 100*(dr - 1), color=COL['double'], lw=1.0, ls='--', label='Gower St / Flagship 2')
-        # bottom: FLAMINGO
-        a = ax[1, b]
-        sing = sd                                                  # single full-sky realisation, from the ensemble
-        tw = ratio(d, by['twin_Flamingo_big'], b, ref) if 'twin_Flamingo_big' in by else None
-        if tw is not None:
-            a.fill_between(ell, 100*(tw - sing - 1), 100*(tw + sing - 1), color=COL['gower'], alpha=0.18, lw=0)
-            a.plot(ell, 100*(tw - 1), color=COL['gower'], lw=1.3, label='Gower St twin')
-        fl = [ratio(d, by[n], b, ref) for n in ('flam_L1_m9_DMO_lc0_thick', 'flam_L1_m9_ip_DMO_lc0_thick') if n in by]
-        if fl:
-            pm = np.mean(fl, 0)
-            a.plot(ell, 100*(pm - 1), color=COL['flamingo'], lw=1.3, label=f'FLAMINGO L1 DMO ({len(fl)} phases)')
-            a.fill_between(ell, 100*(pm - sing/np.sqrt(len(fl)) - 1), 100*(pm + sing/np.sqrt(len(fl)) - 1),
-                           color=COL['flamingo'], alpha=0.25, lw=0)
-            if tw is not None:
-                a.plot(ell, 100*(tw/pm - 1), color=COL['double'], lw=1.0, ls='--', label='twin / FLAMINGO')
-        th = ratio(d, by['flam_L1_m9_DMO_lc0_thin'], b, ref) if 'flam_L1_m9_DMO_lc0_thin' in by else None
-        if th is not None:
-            a.plot(ell, 100*(th - 1), color=COL['flamingo'], lw=0.9, ls=':', label='FLAMINGO L1 DMO, thin $z<0.1$')
-        l2 = [ratio(d, by[n], b, ref) for n in by if n.startswith('flam_L2p8_m9_DMO')]
-        if l2:
-            l2 = np.array(l2)
-            a.plot(ell, 100*(l2.mean(0) - 1), color=COL['flamingo'], lw=1.0, ls='-.', alpha=0.8,
-                   label=f'FLAMINGO L2.8 DMO ({len(l2)} lightcones)')
-    for a in ax.ravel():
-        a.set_xscale('log'); a.set_xlim(30, 2048)
-        a.axhspan(-1, 1, color='0.88', zorder=0, lw=0)
+L1PAIR = ('flam_L1_m9_DMO_lc0_thick', 'flam_L1_m9_ip_DMO_lc0_thick')
+
+
+def _style(ax, ylim=(-5, 5), xmin=30):
+    for a in np.ravel(ax):
+        a.set_xscale('log'); a.set_xlim(xmin, 2048)
+        a.axhspan(-1, 1, color='0.9', zorder=0, lw=0)
         for y in (-2, 2):
             a.axhline(y, color='0.5', ls=':', lw=0.8, zorder=0)
         a.axhline(0, color='0.3', lw=0.6, zorder=0)
-        a.set_ylim(-5, 5)
+        a.set_ylim(*ylim)
+
+
+def _legend_below(fig, ax, ncol=4, y=0.0):
+    h, l = [], []
+    for a in np.ravel(ax):
+        for hh, ll in zip(*a.get_legend_handles_labels()):
+            if ll not in l:
+                h.append(hh); l.append(ll)
+    fig.legend(h, l, loc='upper center', bbox_to_anchor=(0.5, y), ncol=ncol, fontsize=6.5, frameon=False)
+
+
+def fig_numerical(sample='DESY6', ref=REF, fname='nbody_numerical_accuracy'):
+    """Fig. A1.  Row 1: each simulation over its own-cosmology, own-shell-layout EE2 theory (+ shot noise).
+    Row 2: Gower St over the external references (same cosmology up to the audited differences) with 1-sigma sample
+    variance, the shot-noise-model sensitivity (+-50%) and the FLAMINGO mass-resolution ladder (same phases)."""
+    import matplotlib.pyplot as plt
+    d, idx = load()
+    ell = d['ell']
+    by = {r['name']: r for r in idx['rows'] if r['sample'] == sample}
+    fid = rows_of(idx, sample, lambda r: r['name'].startswith('fid_'))
+    l2n = sorted(n for n in by if n.startswith('flam_L2p8_m9_DMO'))
+    fig, ax = plt.subplots(2, 4, figsize=(7.2, 3.8), sharex=True, sharey='row', gridspec_kw=dict(hspace=0.08, wspace=0.06))
+    for b in range(4):
+        R = np.array([ratio(d, r, b, ref) for r in fid])
+        mu, sd = R.mean(0), R.std(0, ddof=1)
+        sem = sd/np.sqrt(len(R))
+        fs = ratio(d, by['fs2'], b, ref)
+        tw = ratio(d, by['twin_Flamingo_big'], b, ref)
+        l2 = np.mean([ratio(d, by[n], b, ref) for n in l2n], 0)
+        pr = np.mean([ratio(d, by[n], b, ref) for n in L1PAIR], 0)
+        a = ax[0, b]
+        a.fill_between(ell, 100*(mu - sem - 1), 100*(mu + sem - 1), color=COL['gower'], alpha=0.35, lw=0)
+        a.plot(ell, 100*(mu - 1), color=COL['gower'], lw=1.4, label=f'Gower St Fiducial ({len(R)} boxes)')
+        a.plot(ell, 100*(tw - 1), color=COL['gower'], lw=0.9, ls='--', label='Gower St FLAMINGO twin (1 box)')
+        a.plot(ell, 100*(fs - 1), color=COL['flagship'], lw=1.2, label='Flagship 2')
+        a.plot(ell, 100*(l2 - 1), color=COL['flamingo'], lw=1.2, label=f'FLAMINGO L2.8 DMO ({len(l2n)} lightcones)')
+        a.plot(ell, 100*(pr - 1), color=COL['flamingo'], lw=0.9, ls='--', label='FLAMINGO L1 DMO (inverted-phase pair)')
+        a = ax[1, b]
+        g_f = mu/fs
+        a.fill_between(ell, 100*(g_f - sd - 1), 100*(g_f + sd - 1), color=COL['flagship'], alpha=0.2, lw=0)
+        lo = np.mean([resid_scaled(d, r, b, 0.5, ref) for r in fid], 0)/resid_scaled(d, by['fs2'], b, 0.5, ref)
+        hi = np.mean([resid_scaled(d, r, b, 1.5, ref) for r in fid], 0)/resid_scaled(d, by['fs2'], b, 1.5, ref)
+        a.fill_between(ell, 100*(lo - 1), 100*(hi - 1), facecolor='none', edgecolor=COL['flagship'], hatch='////',
+                       lw=0, alpha=0.6, label='shot-noise model $\\pm 50\\%$')
+        a.plot(ell, 100*(g_f - 1), color=COL['flagship'], lw=1.3, label='Gower St / Flagship 2')
+        t_l = tw/l2
+        a.fill_between(ell, 100*(t_l - sd - 1), 100*(t_l + sd - 1), color=COL['flamingo'], alpha=0.2, lw=0)
+        a.plot(ell, 100*(t_l - 1), color=COL['flamingo'], lw=1.3, label='twin / FLAMINGO L2.8')
+        m9 = ratio(d, by[L1PAIR[0]], b, ref)
+        a.plot(ell, 100*(ratio(d, by['flam_L1_m10_DMO_lc0_thick'], b, ref)/m9 - 1), color='0.25', lw=1.0, ls='-.',
+               label='FLAMINGO m10 / m9 ($8\\times$ particle mass)')
+        a.plot(ell, 100*(ratio(d, by['flam_L1_m8_DMO_lc0_thick'], b, ref)/m9 - 1), color='0.25', lw=1.0, ls=':',
+               label='FLAMINGO m8 / m9 ($8\\times$ finer)')
+        sm = [r for r in idx['rows'] if r['sample'] == sample and r['name'].startswith('fidsmall_')]
+        if len(sm) > 2:
+            Rs = np.array([ratio(d, r, b, ref) for r in sm])
+            sg = np.hypot(Rs.std(0, ddof=1)/np.sqrt(len(Rs)), sem)
+            gs = Rs.mean(0)/mu
+            a.fill_between(ell, 100*(gs - sg - 1), 100*(gs + sg - 1), color=COL['gower'], alpha=0.2, lw=0)
+            a.plot(ell, 100*(gs - 1), color=COL['gower'], lw=1.3,
+                   label=f'Gower St small / large boxes ({len(Rs)}; $6.4\\times$ finer)')
+    _style(ax)
     for b in range(4):
         ax[0, b].set_title(f'bin {b + 1}', fontsize=9)
         ax[1, b].set_xlabel(r'$\ell$')
     ax[0, 0].set_ylabel(r'$C_\ell^{\rm sim}/C_\ell^{\rm th}-1$ [%]', fontsize=8)
-    ax[1, 0].set_ylabel(r'$C_\ell^{\rm sim}/C_\ell^{\rm th}-1$ [%]', fontsize=8)
-    for r in range(2):
-        ax[r, 3].legend(fontsize=5.5, loc='lower left', frameon=False)
+    ax[1, 0].set_ylabel('ratio $-1$ [%]', fontsize=8)
+    _legend_below(fig, ax, ncol=3)
+    fig._nbval_files = _save(fig, fname, sample, idx)
+    return fig
+
+
+def resid_scaled(d, row, b, scale, ref=REF):
+    pre = f'{row["name"]}|{row["sample"]}'
+    m = auto(d[pre + '|meas'], row['pairs'], b)
+    n = auto(d[pre + '|noise'], row['pairs'], b)
+    t = auto(d[pre + f'|th|{ref}'], row['pairs'], b)
+    return m/(t + scale*n)
+
+
+def fig_audit(sample='DESY6', ref=REF, fname='nbody_twin_audit'):
+    """Fig. A3: expected size of the non-resolution differences between Gower St and the external references, from the
+    twin audit (twin_audit.py), against the observed ratios.  Thin lines: differences divided out by the
+    own-cosmology / own-layout theory (shown for scale), thick: what remains."""
+    import matplotlib.pyplot as plt
+    d, idx = load()
+    ell = d['ell']
+    res, _ = _paths()
+    th = np.load(res.parent/('twin_audit' + OPT['tag'])/'theory.npz')
+    by = {r['name']: r for r in idx['rows'] if r['sample'] == sample}
+    fid = rows_of(idx, sample, lambda r: r['name'].startswith('fid_'))
+    l2n = sorted(n for n in by if n.startswith('flam_L2p8_m9_DMO'))
+    fig, ax = plt.subplots(1, 4, figsize=(7.2, 2.3), sharey=True, gridspec_kw=dict(wspace=0.06))
+    for b in range(4):
+        a = ax[b]
+        R = np.array([ratio(d, r, b, ref) for r in fid])
+        mu, sd = R.mean(0), R.std(0, ddof=1)
+        a.fill_between(ell, -100*sd, 100*sd, color='0.8', lw=0, label='one realisation, $1\\sigma$')
+        lo = np.mean([resid_scaled(d, r, b, 0.5, ref) for r in fid], 0)/mu
+        hi = np.mean([resid_scaled(d, r, b, 1.5, ref) for r in fid], 0)/mu
+        a.fill_between(ell, 100*(lo - 1), 100*(hi - 1), facecolor='none', edgecolor=COL['gower'], hatch='////', lw=0,
+                       alpha=0.6, label='Gower shot-noise model $\\pm50\\%$')
+        k = f'{sample}|'
+        a.plot(ell, 100*(th[k + 'fs2_over_fid|ee2'][b] - 1), color=COL['flagship'], lw=0.8,
+               label='Flagship 2 vs Fiducial cosmology (divided out)')
+        a.plot(ell, 100*(th[k + 'flamingo_over_twin|ee2'][b] - 1), color=COL['flamingo'], lw=0.8,
+               label='FLAMINGO vs twin cosmology + $\\nu$ species (divided out)')
+        a.plot(ell, 100*(th[k + 'cb_over_tot|ee2'][b] - 1), color='0.5', lw=0.8, ls='--',
+               label='cold-matter instead of total-matter source (avoided)')
+        lay = ratio(d, by[L1PAIR[0]], b, ref)
+        a.plot(ell, 100*(auto(d[f'{L1PAIR[0]}|{sample}|th|{ref}'], by[L1PAIR[0]]['pairs'], b) /
+                         auto(d[f'{L1PAIR[0]}|{sample}|cont|{ref}'], by[L1PAIR[0]]['pairs'], b) - 1),
+               color=COL['flamingo'], lw=0.8, ls='--', label='FLAMINGO thick low-$z$ shell (modelled)')
+        a.plot(ell, 100*(ratio(d, by['flam_L1_m9_DMO_lc0_thin'], b, ref)/lay - 1), color=COL['flamingo'], lw=1.5,
+               label='FLAMINGO thin / thick shells (modelling error)')
+        a.plot(ell, 100*(th[k + 'heavynu_resp2|ee2'][b] - 1), color=COL['gower'], lw=1.5,
+               label='Fiducial heavy-$\\nu$ force omission')
+        fs = ratio(d, by['fs2'], b, ref)
+        l2 = np.mean([ratio(d, by[n], b, ref) for n in l2n], 0)
+        a.plot(ell, 100*(mu/fs - 1), color='k', lw=1.3, label='observed Gower St / Flagship 2')
+        a.plot(ell, 100*(ratio(d, by['twin_Flamingo_big'], b, ref)/l2 - 1), color='k', lw=1.3, ls='--',
+               label='observed twin / FLAMINGO L2.8')
+        a.set_title(f'bin {b + 1}', fontsize=9)
+        a.set_xlabel(r'$\ell$')
+    _style(ax, ylim=(-5, 4), xmin=100)
+    ax[0].set_ylabel('effect on $C_\\ell$ [%]', fontsize=8)
+    _legend_below(fig, ax, ncol=3, y=-0.12)
+    fig._nbval_files = _save(fig, fname, sample, idx)
+    return fig
+
+
+def fig_shotnoise(sample='DESY6', ref=REF, fname='nbody_shotnoise'):
+    """Fig. A4 (diagnostic, not a prescription): Poisson shot noise and the resolution comparisons.
+    Row 1: predicted Poisson noise as a fraction of the model, N/(C_th + N), per suite.
+    Row 2: C_sim / (C_th + s N) - 1 for s = 0, 0.5, 1 (nominal) for the suite means.
+    Row 3: Gower small (500 Mpc/h, 1000^3) / large (1250 Mpc/h, 1350^3) boxes and Gower / Flagship 2 for s = 0, 0.5, 1;
+           grey: theory-level missing-mode effect, (C[P(k > 2pi/500)] / C[P(k > 2pi/1250)]) - 1 (same cosmology)."""
+    import matplotlib.pyplot as plt
+    d, idx = load()
+    ell = d['ell']
+    by = {r['name']: r for r in idx['rows'] if r['sample'] == sample}
+    sel = lambda p: [r for r in idx['rows'] if r['sample'] == sample and r['name'].startswith(p)]
+    suites = [('Gower St large (Fiducial, 1250 Mpc/h)', [r for r in sel('fid_') if r['name'].endswith('_big')], COL['gower'], '-'),
+              ('Gower St small (Fiducial, 500 Mpc/h)', sel('fidsmall_'), '#74a9cf', '-'),
+              ('Flagship 2', [by['fs2']], COL['flagship'], '-'),
+              ('FLAMINGO L2.8 m9', sel('flam_L2p8_m9_DMO'), COL['flamingo'], '-'),
+              ('FLAMINGO L1 m10', [by['flam_L1_m10_DMO_lc0_thick']], '0.35', '-.'),
+              ('FLAMINGO L1 m8', [by['flam_L1_m8_DMO_lc0_thick']], '0.35', ':')]
+    suites = [s for s in suites if s[1]]
+    res, _ = _paths()
+    thp = res.parent/('twin_audit' + OPT['tag'])/'theory.npz'
+    th = np.load(thp) if thp.exists() else None
+    fig, ax = plt.subplots(3, 4, figsize=(7.2, 5.6), sharex=True, gridspec_kw=dict(hspace=0.1, wspace=0.06))
+    sty = {0.0: ':', 0.5: '--', 1.0: '-'}
+    for b in range(4):
+        for lab, rows, c, ls in suites:
+            fr = np.mean([auto(d[f'{r["name"]}|{sample}|noise'], r['pairs'], b) /
+                          (auto(d[f'{r["name"]}|{sample}|th|{ref}'], r['pairs'], b) +
+                           auto(d[f'{r["name"]}|{sample}|noise'], r['pairs'], b)) for r in rows], 0)
+            ax[0, b].plot(ell, 100*fr, color=c, ls=ls, lw=1.2, label=lab)
+        for lab, rows, c, _ in suites[:4]:
+            for s_, lsty in sty.items():
+                m = np.mean([resid_scaled(d, r, b, s_, ref) for r in rows], 0)
+                ax[1, b].plot(ell, 100*(m - 1), color=c, ls=lsty, lw=1.0 if s_ != 1 else 1.3,
+                              label=f'{lab}' if s_ == 1 else None)
+        big = [r for r in sel('fid_') if r['name'].endswith('_big')]
+        sm = sel('fidsmall_')
+        for s_, lsty in sty.items():
+            mb = np.mean([resid_scaled(d, r, b, s_, ref) for r in big], 0)
+            if sm:
+                ms = np.mean([resid_scaled(d, r, b, s_, ref) for r in sm], 0)
+                ax[2, b].plot(ell, 100*(ms/mb - 1), color=COL['gower'], ls=lsty, lw=1.3,
+                              label='Gower small / large' if s_ == 1 else None)
+            ax[2, b].plot(ell, 100*(mb/resid_scaled(d, by['fs2'], b, s_, ref) - 1), color=COL['flagship'], ls=lsty,
+                          lw=1.0, label='Gower large / Flagship 2' if s_ == 1 else None)
+        if th is not None and f'{sample}|boxcut500|ee2' in th.files:
+            bc = th[f'{sample}|boxcut500|ee2'][b]/th[f'{sample}|boxcut1250|ee2'][b]
+            ax[2, b].plot(ell, 100*(bc - 1), color='0.55', lw=1.0,
+                          label=r'theory: modes $k<2\pi/500$ removed (Limber, 0 at $\ell>60$)')
+        ax[0, b].set_title(f'bin {b + 1}', fontsize=9)
+        ax[2, b].set_xlabel(r'$\ell$')
+    for a in ax[0]:
+        a.set_xscale('log'); a.set_xlim(30, 2048); a.set_yscale('log'); a.set_ylim(1e-3, 10)
+    _style(ax[1:], ylim=(-5, 5))
+    for r_ in range(3):
+        for b in range(1, 4):
+            ax[r_, b].set_yticklabels([])
+    ax[0, 0].set_ylabel('$N_\\ell/(C_\\ell+N_\\ell)$ [%]', fontsize=8)
+    ax[1, 0].set_ylabel('$C^{\\rm sim}/(C^{\\rm th}+sN)-1$ [%]', fontsize=8)
+    ax[2, 0].set_ylabel('ratio $-1$ [%]', fontsize=8)
+    from matplotlib.lines import Line2D
+    extra = [Line2D([], [], color='k', ls=sty[s_], lw=1.1, label=f'$s={s_:g}$ of the Poisson noise') for s_ in sty]
+    h, l = [], []
+    for a in np.ravel(ax):
+        for hh, ll in zip(*a.get_legend_handles_labels()):
+            if ll not in l:
+                h.append(hh); l.append(ll)
+    fig.legend(h + extra, l + [e.get_label() for e in extra], loc='upper center', bbox_to_anchor=(0.5, 0.0), ncol=3,
+               fontsize=6.5, frameon=False)
+    fig._nbval_files = _save(fig, fname, sample, idx)
+    return fig
+
+
+def fig_flamingo(sample='DESY6', ref=REF, fname='nbody_flamingo_direct'):
+    """Fig. A5: FLAMINGO DMO over EE2 directly (no Gower in the ratio).
+    Row 1: C_sim / (C_th,own layout + N) - 1 for the 8 L2.8 lightcones (mean, band: lightcone scatter/sqrt(8), a lower
+           bound: one box), L1 m9 and its inverted-phase partner, L1 m8 and m10 (same phases), L1 m9 thin z < 0.1 rebuild.
+    Row 2: thick low-z shell: the same spectra over the continuous-n(z) Limber theory ('before', dashed: no shell
+           correction) and over the own-layout theory ('after', solid); dotted: thin rebuild over its own layout.
+    Row 3: map-level chain transfer T(l) - 1 from chain_transfer_test.py (Gaussian field with FLAMINGO shell spectra):
+           NGP-4096 chain (FLAMINGO native, Gower) and the Flagship 2 NGP-8192 chain with / without pixwin(8192)^2."""
+    import matplotlib.pyplot as plt
+    d, idx = load()
+    ell = d['ell']
+    by = {r['name']: r for r in idx['rows'] if r['sample'] == sample}
+    l2n = sorted(n for n in by if n.startswith('flam_L2p8_m9_DMO'))
+    res, _ = _paths()
+    trp = res.parent/'chain_transfer'/'transfer.npz'
+    tr = np.load(trp) if trp.exists() else None
+
+    def r_cont(n, b):
+        row = by[n]; pre = f'{n}|{sample}'
+        m = auto(d[pre + '|meas'], row['pairs'], b); nn = auto(d[pre + '|noise'], row['pairs'], b)
+        return m/(auto(d[pre + f'|cont|{ref}'], row['pairs'], b) + nn)
+    nrow = 3 if tr is not None else 2
+    fig, ax = plt.subplots(nrow, 4, figsize=(7.2, 1.9*nrow + 0.4), sharex=True,
+                           gridspec_kw=dict(hspace=0.1, wspace=0.06))
+    G = COL['flamingo']
+    for b in range(4):
+        a = ax[0, b]
+        L2 = np.array([ratio(d, by[n], b, ref) for n in l2n])
+        mu, se = L2.mean(0), L2.std(0, ddof=1)/np.sqrt(len(L2))
+        a.fill_between(ell, 100*(mu - se - 1), 100*(mu + se - 1), color=G, alpha=0.3, lw=0)
+        a.plot(ell, 100*(mu - 1), color=G, lw=1.5, label=f'L2.8 m9 ({len(l2n)} lightcones)')
+        for n, c, ls, lab in (('flam_L1_m9_DMO_lc0_thick', '#1f5f3a', '-', 'L1 m9'),
+                              ('flam_L1_m9_ip_DMO_lc0_thick', '#1f5f3a', (0, (5, 1, 1, 1)), 'L1 m9, inverted phases'),
+                              ('flam_L1_m8_DMO_lc0_thick', '0.2', ':', 'L1 m8'),
+                              ('flam_L1_m10_DMO_lc0_thick', '0.2', '-.', 'L1 m10'),
+                              ('flam_L1_m9_DMO_lc0_thin', '#7fc49a', '-', 'L1 m9, thin $z<0.1$ shells')):
+            if n in by:
+                a.plot(ell, 100*(ratio(d, by[n], b, ref) - 1), color=c, ls=ls, lw=1.0, label=lab)
+        a = ax[1, b]
+        Lc = np.array([r_cont(n, b) for n in l2n]).mean(0)
+        a.plot(ell, 100*(Lc - 1), color=G, ls='--', lw=1.3, label='thick shells, continuous theory (before)')
+        a.plot(ell, 100*(mu - 1), color=G, lw=1.5, label='thick shells, own-layout theory (after)')
+        n9, nt = 'flam_L1_m9_DMO_lc0_thick', 'flam_L1_m9_DMO_lc0_thin'
+        a.plot(ell, 100*(r_cont(n9, b) - 1), color='#1f5f3a', ls='--', lw=1.0)
+        a.plot(ell, 100*(ratio(d, by[n9], b, ref) - 1), color='#1f5f3a', lw=1.0)
+        a.plot(ell, 100*(ratio(d, by[nt], b, ref) - 1), color='#7fc49a', ls=':', lw=1.6,
+               label='L1 m9 thin $z<0.1$ shells, own layout')
+        a.plot(ell, 100*(r_cont(nt, b) - 1), color='#7fc49a', ls='--', lw=1.0)
+        ax[0, b].set_title(f'bin {b + 1}', fontsize=9)
+    if tr is not None:
+        import json as _json
+        lfull = np.arange(len(tr[[k for k in tr.files if k.endswith('|TA')][0]]))
+        sm = lambda x: np.convolve(x, np.ones(41)/41, mode='same')
+        js = _json.loads((trp.parent/'transfer.json').read_text())
+        lsl = slice(30, 2020)
+        for b, s_ in enumerate(sorted({k.split('|')[0] for k in tr.files}, key=lambda x: int(x[1:]))[:3]):
+            a = ax[2, b]
+            chi = js[f'shell{s_[1:]}']['chi']
+            a.plot(lfull[lsl], 100*(sm(tr[f'{s_}|TA']) - 1)[lsl], color='0.1', lw=1.4,
+                   label='Gaussian test: NGP-4096 chain (FLAMINGO native, Gower St)')
+            a.plot(lfull[lsl], 100*(sm(tr[f'{s_}|TB']) - 1)[lsl], color=COL['flagship'], lw=1.2, ls='--',
+                   label='Gaussian test: NGP-8192 chain (Flagship 2), pixwin(8192)$^2$ modelled')
+            a.plot(lfull[lsl], 100*(sm(tr[f'{s_}|TB_nowin']) - 1)[lsl], color=COL['flagship'], lw=1.0, ls=':',
+                   label='Gaussian test: NGP-8192 chain, pixwin(8192)$^2$ not modelled (v1)')
+            a.text(0.04, 0.45, f'shell {s_[1:]}\n{chi[0]:.0f}-{chi[1]:.0f} Mpc', transform=a.transAxes, fontsize=7)
+        a = ax[2, 3]
+        hw_audit = Path('/pscratch/sd/m/mgatti/hydro_wl_mocks/audit')
+        for sh, c in ((6, '#1f5f3a'), (40, '#7fc49a')):
+            f = hw_audit/f'transfer_L1_m9_DMO_s{sh}.json'
+            if f.exists():
+                bands = _json.loads(f.read_text())[str(sh)]['bands']
+                lc = [np.sqrt(x['l'][0]*x['l'][1]) for x in bands]
+                a.plot(lc, [100*(x['B_over_A'] - 1) for x in bands], color=c, marker='o', ms=3, lw=1.0,
+                       label=f'measured: NSIDE-2048 file chain / native (L1 m9 shell {sh})')
+        a.text(0.04, 0.45, 'file chain used for\nL2.8, L1 m8/m10/m9-inv.', transform=a.transAxes, fontsize=7)
+        for b in range(4):
+            ax[2, b].set_xlabel(r'$\ell$')
+        ax[2, 0].set_ylabel('map-chain transfer $-1$ [%]', fontsize=8)
+    else:
+        for b in range(4):
+            ax[1, b].set_xlabel(r'$\ell$')
+    _style(ax[:2], ylim=(-5, 5))
+    if tr is not None:
+        for a in ax[2]:
+            a.set_xscale('log'); a.set_xlim(30, 2048); a.set_ylim(-0.6, 0.15)
+            a.axhline(0, color='0.3', lw=0.6, zorder=0)
+            a.axhline(-0.1, color='0.6', ls=':', lw=0.7, zorder=0)
+    for r_ in range(nrow):
+        for b in range(1, 4):
+            ax[r_, b].set_yticklabels([])
+    ax[0, 0].set_ylabel('FLAMINGO / EE2 $-1$ [%]', fontsize=8)
+    ax[1, 0].set_ylabel('thick-shell correction\nFLAMINGO / EE2 $-1$ [%]', fontsize=8)
+    _legend_below(fig, ax, ncol=3)
     fig._nbval_files = _save(fig, fname, sample, idx)
     return fig
 
@@ -206,6 +455,33 @@ def response(d, rows_p, rows_m, b, ref):
     return (x.mean(0), x.std(0, ddof=1)/np.sqrt(len(x)), len(x)) if len(x) > 1 else (None, None, 0)
 
 
+FAM_COL = {('wCDM', 'CLASS'): '#1b9e77', ('wCDM', 'TF'): '#66c2a5', ('w0waCDM', 'CLASS'): '#d95f02',
+           ('w0waCDM', 'TF'): '#fc8d62', ('LCDM', 'TF'): '#7570b3', ('LCDM', 'CLASS'): '#a6a1d6'}
+SPECIAL = ('fid_', 'fidsmall_', 'der_', 'twin_', 'fs2', 'flam_')
+
+
+def family(row):
+    """(model, neutrino convention) of a Gower parameter-space run (e.g. the Hypatia wCDM / w0waCDM boxes)."""
+    c = row['cosmo']
+    model = 'w0waCDM' if abs(c.get('wa', 0.)) > 0 else ('wCDM' if abs(c.get('w0', -1.) + 1) > 1e-9 else 'LCDM')
+    return model, c.get('convention', '?')
+
+
+def families(rows):
+    out = {}
+    for r in rows:
+        if r['kind'] == 'gower' and not r['name'].startswith(SPECIAL):
+            out.setdefault(family(r), []).append(r)
+    return out
+
+
+def family_band(d, rows, b, ref):
+    R = np.array([x for x in (ratio(d, r, b, ref) for r in rows) if x is not None])
+    if len(R) < 3:
+        return None
+    return np.percentile(R, 50, 0), np.percentile(R, 16, 0), np.percentile(R, 84, 0), len(R)
+
+
 def fig_emulators(sample='DESY6', fname='nbody_emulator_accuracy'):
     import matplotlib.pyplot as plt
     d, idx = load()
@@ -214,6 +490,7 @@ def fig_emulators(sample='DESY6', fname='nbody_emulator_accuracy'):
     by = {r['name']: r for r in rows}
     fid = [r for r in rows if r['name'].startswith('fid_')]
     der = {s: [r for r in rows if r['name'].startswith(f'der_{s}_run')] for s in DER}
+    fams = families(rows)
     emus = [('ee2:const', 'EuclidEmulator2'), ('goku-W:const', 'GokuNEmu-W')]
     fig, ax = plt.subplots(3, 4, figsize=(7.2, 5.0), sharex=True, gridspec_kw=dict(hspace=0.08, wspace=0.06))
     for b in range(4):
@@ -233,6 +510,13 @@ def fig_emulators(sample='DESY6', fname='nbody_emulator_accuracy'):
                 if mu is not None:
                     a.plot(ell, 100*(mu - 1), color=DER_COL[s], lw=0.9, zorder=3,
                            label=der_label(s))
+            for fk, frows in sorted(fams.items()):       # parameter-space families (Hypatia large boxes)
+                fb = family_band(d, frows, b, ref)
+                if fb is not None:
+                    med, lo, hi, n = fb
+                    c_ = FAM_COL.get(fk, '0.4')
+                    a.fill_between(ell, 100*(lo - 1), 100*(hi - 1), color=c_, alpha=0.18, lw=0, zorder=2)
+                    a.plot(ell, 100*(med - 1), color=c_, lw=1.2, zorder=3, label=f'{fk[0]} {fk[1]} ({n}, median, 68%)')
             for n_, c_, ls in (('twin_Flamingo_big', COL['flamingo'], '--'), ('twin_tng', COL['flamingo'], ':'),
                                ('fs2', COL['flagship'], '-')):
                 if n_ in by:
@@ -267,8 +551,7 @@ def fig_emulators(sample='DESY6', fname='nbody_emulator_accuracy'):
     for b in range(4):
         ax[0, b].set_title(f'bin {b + 1}', fontsize=9)
         ax[2, b].set_xlabel(r'$\ell$')
-    ax[0, 3].legend(fontsize=4.8, loc='lower left', frameon=False, ncol=2)
-    ax[2, 3].legend(fontsize=5.5, loc='lower left', frameon=False)
+    _legend_below(fig, ax, ncol=4)
     fig._nbval_files = _save(fig, fname, sample, idx)
     return fig
 
@@ -281,5 +564,143 @@ if __name__ == '__main__':
     ap.add_argument('--provisional', action='store_true', help='watermark + _provisional file names')
     a = ap.parse_args()
     OPT.update(tag=a.tag, provisional=a.provisional, config=a.config)
-    for f in (fig_numerical(a.sample), fig_emulators(a.sample)):
+    for f in (fig_numerical(a.sample), fig_emulators(a.sample), fig_audit(a.sample), fig_shotnoise(a.sample), fig_flamingo(a.sample)):
         print('\n'.join(f._nbval_files))
+
+
+# ------------------------------------------------------------------------------------------------ final Fig. (paper)
+# broad bins: groups of the 21 measured log bands (uniform-l average = band-width-weighted mean of the bands)
+BROAD = ((0, 1, 2), (3, 4, 5), (6, 7, 8), (9, 10), (11, 12), (13, 14), (15,), (16,), (17,), (18,), (19,), (20,))
+SUITE = dict(large=('Gower St, 1250 Mpc/h (200)', '#2a5d9f'), small=('Gower St, 500 Mpc/h ({n})', '#74a9cf'),
+             fs2=('Flagship 2', '#d9822b'), l28=('FLAMINGO L2.8 m9 (8 lightcones)', '#3b8f5a'))
+NOISE_CAL = {}      # (sample, suite) -> (4, nband) measured/analytic Poisson noise; filled by load_noise_cal()
+
+
+def _widths():
+    from nbval_conventions import EDGES
+    return np.diff(EDGES).astype(float)
+
+
+def rebin(x):
+    """(..., 21 bands) -> (..., len(BROAD)) uniform-l averages."""
+    w = _widths()
+    return np.stack([(x[..., list(g)]*w[list(g)]).sum(-1)/w[list(g)].sum() for g in BROAD], -1)
+
+
+def ell_broad(ell):
+    w = _widths()
+    return np.array([np.sum(ell[list(g)]*w[list(g)])/w[list(g)].sum() for g in BROAD])
+
+
+def load_noise_cal(sample):
+    """Per-run, per-bin Poisson-noise factors (actual low-z shell particle counts / expected), sn_counts.py; the
+    actual-count Poisson model is validated against measured Poisson realisations of run 1 (sn_measure/sn_compare)."""
+    res, _ = _paths()
+    f = res.parent/'shot_noise_validation'/'noise_factors.json'
+    NOISE_CAL.clear()
+    if f.exists():
+        for name, v in json.loads(f.read_text())['runs'].items():
+            NOISE_CAL[(sample, name)] = np.asarray(v[sample])
+
+
+def resid_broad(d, row, b, backend, noise_cal=None):
+    pre = f'{row["name"]}|{row["sample"]}'
+    p = row['pairs']
+    k = pre + f'|th|{backend}'
+    if k not in d.files:
+        return None
+    m, t, n = (auto(d[pre + s], p, b) for s in ('|meas', f'|th|{backend}', '|noise'))
+    fac = NOISE_CAL.get((row['sample'], row['name'])) if noise_cal else None
+    if fac is not None:
+        n = n*fac[b]
+    return rebin(m)/(rebin(t) + rebin(n))
+
+
+def fig_final(sample='DESY6', fname='nbody_cl_validation'):
+    """Final paper figure: rows EE2 / GokuEmu-W residuals of the suites (own cosmology + own shell layout + Poisson
+    noise) and theory-normalised convergence ratios; broad log bins; ensemble-mean and single-realisation errors."""
+    import matplotlib.pyplot as plt
+    d, idx = load()
+    load_noise_cal(sample)
+    ell = ell_broad(d['ell'])
+    by = {r['name']: r for r in idx['rows'] if r['sample'] == sample}
+    large = [r for n, r in by.items() if n.startswith('fid_') and n.endswith('_big')]
+    small = [r for n, r in by.items() if n.startswith('fidsmall_')]
+    l28 = [r for n, r in by.items() if n.startswith('flam_L2p8_m9_DMO')]
+    cal = lambda s: True
+    plt.rcParams.update({'font.size': 8, 'axes.linewidth': 0.6, 'xtick.major.width': 0.6, 'ytick.major.width': 0.6})
+    fig, ax = plt.subplots(3, 4, figsize=(7.1, 5.4), sharex=True, gridspec_kw=dict(hspace=0.08, wspace=0.07))
+    stats = {}
+    for b in range(4):
+        for r_, backend, lab in ((0, 'ee2:const', 'EE2'), (1, 'goku-W:const', 'GokuEmu-W')):
+            a = ax[r_, b]
+            L = np.array([resid_broad(d, r, b, backend, cal('large')) for r in large])
+            mu, sd = L.mean(0), L.std(0, ddof=1)
+            se = sd/np.sqrt(len(L))
+            a.plot(ell, 100*(mu + sd - 1), color=SUITE['large'][1], lw=0.6, ls=':')
+            a.plot(ell, 100*(mu - sd - 1), color=SUITE['large'][1], lw=0.6, ls=':')
+            a.fill_between(ell, 100*(mu - se - 1), 100*(mu + se - 1), color=SUITE['large'][1], alpha=0.35, lw=0)
+            a.plot(ell, 100*(mu - 1), color=SUITE['large'][1], lw=1.4, label=SUITE['large'][0])
+            S = np.array([resid_broad(d, r, b, backend, cal('small')) for r in small])
+            ms, ss = S.mean(0), S.std(0, ddof=1)/np.sqrt(len(S))
+            a.fill_between(ell, 100*(ms - ss - 1), 100*(ms + ss - 1), color=SUITE['small'][1], alpha=0.35, lw=0)
+            a.plot(ell, 100*(ms - 1), color=SUITE['small'][1], lw=1.4, label=SUITE['small'][0].format(n=len(S)))
+            F = resid_broad(d, by['fs2'], b, backend)
+            a.plot(ell, 100*(F - 1), color=SUITE['fs2'][1], lw=1.3, marker='o', ms=2.2, label=SUITE['fs2'][0])
+            G = np.array([resid_broad(d, r, b, backend) for r in l28])
+            mg, sg = G.mean(0), G.std(0, ddof=1)/np.sqrt(len(G))
+            a.fill_between(ell, 100*(mg - sg - 1), 100*(mg + sg - 1), color=SUITE['l28'][1], alpha=0.3, lw=0)
+            a.plot(ell, 100*(mg - 1), color=SUITE['l28'][1], lw=1.4, label=SUITE['l28'][0])
+            stats[f'{lab}|bin{b + 1}'] = dict(large=(100*(mu - 1)).round(2).tolist(),
+                                              large_sem=(100*se).round(2).tolist(),
+                                              single_sd=(100*sd).round(2).tolist(),
+                                              small=(100*(ms - 1)).round(2).tolist(),
+                                              small_sem=(100*ss).round(2).tolist(),
+                                              fs2=(100*(F - 1)).round(2).tolist(),
+                                              l28=(100*(mg - 1)).round(2).tolist(),
+                                              l28_lc_sem=(100*sg).round(2).tolist())
+        a = ax[2, b]
+        R = lambda rows, c: np.array([resid_broad(d, r, b, REF, c) for r in rows])
+        L, S = R(large, cal('large')), R(small, cal('small'))
+        q = L.mean(0)/S.mean(0)
+        e = q*np.sqrt((L.std(0, ddof=1)/np.sqrt(len(L))/L.mean(0))**2 + (S.std(0, ddof=1)/np.sqrt(len(S))/S.mean(0))**2)
+        a.fill_between(ell, 100*(q - e - 1), 100*(q + e - 1), color=SUITE['large'][1], alpha=0.35, lw=0)
+        a.plot(ell, 100*(q - 1), color=SUITE['large'][1], lw=1.4,
+               label='Gower St 1250 / 500 Mpc/h (6.4$\\times$ particle mass)')
+        m9 = resid_broad(d, by['flam_L1_m9_DMO_lc0_thick'], b, REF)
+        for n, ls, lab in (('flam_L1_m10_DMO_lc0_thick', '--', 'FLAMINGO L1 m10 / m9 (8$\\times$ particle mass)'),
+                           ('flam_L1_m8_DMO_lc0_thick', ':', 'FLAMINGO L1 m8 / m9 (8$\\times$ finer)')):
+            a.plot(ell, 100*(resid_broad(d, by[n], b, REF)/m9 - 1), color=SUITE['l28'][1], lw=1.3, ls=ls, label=lab)
+        stats[f'ladder|bin{b + 1}'] = dict(large_over_small=(100*(q - 1)).round(2).tolist(),
+                                           sig=(100*e).round(2).tolist(),
+                                           m10_over_m9=(100*(resid_broad(d, by['flam_L1_m10_DMO_lc0_thick'], b, REF)
+                                                             / m9 - 1)).round(2).tolist(),
+                                           m8_over_m9=(100*(resid_broad(d, by['flam_L1_m8_DMO_lc0_thick'], b, REF)
+                                                            / m9 - 1)).round(2).tolist())
+        ax[0, b].set_title(f'bin {b + 1}', fontsize=8)
+        ax[2, b].set_xlabel(r'$\ell$')
+    for a in np.ravel(ax):
+        a.set_xscale('log'); a.set_xlim(30, 2048)
+        a.axhspan(-2, 2, color='0.95', zorder=0, lw=0); a.axhspan(-1, 1, color='0.88', zorder=0, lw=0)
+        a.axhline(0, color='0.4', lw=0.5, zorder=0)
+        a.set_ylim(-5, 5)
+        a.tick_params(direction='in', which='both', top=True, right=True, labelsize=7)
+    for r_ in range(3):
+        for b in range(1, 4):
+            ax[r_, b].set_yticklabels([])
+    ax[0, 0].set_ylabel('$C_\\ell^{\\rm sim}/C_\\ell^{\\rm EE2}-1$ [%]')
+    ax[1, 0].set_ylabel('$C_\\ell^{\\rm sim}/C_\\ell^{\\rm Goku\\text{-}W}-1$ [%]'.replace('\\text', '\\rm'))
+    ax[2, 0].set_ylabel('ratio $-1$ [%]')
+    from matplotlib.lines import Line2D
+    h0, l0 = ax[0, 0].get_legend_handles_labels()
+    h0.append(Line2D([], [], color=SUITE['large'][1], lw=0.6, ls=':'))
+    l0.append('one 1250 Mpc/h realisation, $\\pm1\\sigma$')
+    h2, l2 = ax[2, 0].get_legend_handles_labels()
+    fig.legend(h0 + h2, l0 + l2, loc='upper center', bbox_to_anchor=(0.5, 0.035), ncol=2, fontsize=6.5,
+               frameon=False, handlelength=2.2, columnspacing=1.5)
+    fig._nbval_files = _save(fig, fname, sample, idx)
+    res, _ = _paths()
+    (res.parent/f'final_figure_numbers_{sample}.json').write_text(json.dumps(dict(ell=ell.round(1).tolist(),
+                                                                                    noise_cal=bool(NOISE_CAL), **stats),
+                                                                               indent=1))
+    return fig
