@@ -704,3 +704,103 @@ def fig_final(sample='DESY6', fname='nbody_cl_validation'):
                                                                                     noise_cal=bool(NOISE_CAL), **stats),
                                                                                indent=1))
     return fig
+
+
+def fig_final2(sample='DESY6', fname='nbody_cl_validation'):
+    """Final paper figure (simplified 2026-12-30): rows EE2 / GokuEmu-W; Gower St large-box fiducial mean (band:
+    error of the 200-run mean), Flagship 2 (one full-sky realisation), FLAMINGO L2.8 m9 DMO (8 lightcones of one box;
+    band: lightcone scatter / sqrt(8)).  Each spectrum over its own cosmology + own shell layout theory + its Poisson
+    particle noise (Gower: actual low-z shell counts per run; Flagship 2 / FLAMINGO: n_bar x shell volume)."""
+    import matplotlib.pyplot as plt
+    d, idx = load()
+    load_noise_cal(sample)
+    ell = ell_broad(d['ell'])
+    by = {r['name']: r for r in idx['rows'] if r['sample'] == sample}
+    large = [r for n, r in by.items() if n.startswith('fid_') and n.endswith('_big')]
+    l28 = [r for n, r in by.items() if n.startswith('flam_L2p8_m9_DMO')]
+    plt.rcParams.update({'font.size': 8, 'axes.linewidth': 0.6})
+    fig, ax = plt.subplots(2, 4, figsize=(7.1, 3.7), sharex=True, gridspec_kw=dict(hspace=0.08, wspace=0.07))
+    stats = {}
+    for b in range(4):
+        for r_, backend, lab in ((0, 'ee2:const', 'EE2'), (1, 'goku-W:const', 'GokuEmu-W')):
+            a = ax[r_, b]
+            L = np.array([resid_broad(d, r, b, backend, True) for r in large])
+            mu, se = L.mean(0), L.std(0, ddof=1)/np.sqrt(len(L))
+            a.fill_between(ell, 100*(mu - se - 1), 100*(mu + se - 1), color=SUITE['large'][1], alpha=0.35, lw=0)
+            a.plot(ell, 100*(mu - 1), color=SUITE['large'][1], lw=1.4,
+                   label=f'Gower St fiducial, 1250 Mpc/h ({len(L)} runs)')
+            F = resid_broad(d, by['fs2'], b, backend)
+            a.plot(ell, 100*(F - 1), color=SUITE['fs2'][1], lw=1.3, marker='o', ms=2.2, label='Flagship 2')
+            G = np.array([resid_broad(d, r, b, backend) for r in l28])
+            mg, sg = G.mean(0), G.std(0, ddof=1)/np.sqrt(len(G))
+            a.fill_between(ell, 100*(mg - sg - 1), 100*(mg + sg - 1), color=SUITE['l28'][1], alpha=0.3, lw=0)
+            a.plot(ell, 100*(mg - 1), color=SUITE['l28'][1], lw=1.4, label=f'FLAMINGO L2.8 DMO ({len(G)} lightcones)')
+            stats[f'{lab}|bin{b + 1}'] = dict(large=(100*(mu - 1)).round(2).tolist(), large_sem=(100*se).round(2).tolist(),
+                                              fs2=(100*(F - 1)).round(2).tolist(), l28=(100*(mg - 1)).round(2).tolist(),
+                                              l28_lc_sem=(100*sg).round(2).tolist())
+        ax[0, b].set_title(f'bin {b + 1}', fontsize=8)
+        ax[1, b].set_xlabel(r'$\ell$')
+    for a in np.ravel(ax):
+        a.set_xscale('log'); a.set_xlim(30, 2048)
+        a.axhspan(-2, 2, color='0.95', zorder=0, lw=0); a.axhspan(-1, 1, color='0.88', zorder=0, lw=0)
+        a.axhline(0, color='0.4', lw=0.5, zorder=0)
+        a.set_ylim(-5, 5)
+        a.tick_params(direction='in', which='both', top=True, right=True, labelsize=7)
+    for r_ in range(2):
+        for b in range(1, 4):
+            ax[r_, b].set_yticklabels([])
+    ax[0, 0].set_ylabel('$C_\\ell^{\\rm sim}/C_\\ell^{\\rm EE2}-1$ [%]')
+    ax[1, 0].set_ylabel('$C_\\ell^{\\rm sim}/C_\\ell^{\\rm Goku-W}-1$ [%]')
+    h, l = ax[0, 0].get_legend_handles_labels()
+    fig.legend(h, l, loc='upper center', bbox_to_anchor=(0.5, 0.03), ncol=3, fontsize=6.8, frameon=False)
+    fig._nbval_files = _save(fig, fname, sample, idx)
+    res, _ = _paths()
+    (res.parent/f'final_figure_numbers_{sample}.json').write_text(json.dumps(dict(ell=ell.round(1).tolist(), **stats),
+                                                                               indent=1))
+    return fig
+
+
+def fig_direct_ratios(sample='DESY6', fname='nbody_direct_ratios'):
+    """Internal diagnostic: theory-normalised double ratios, each simulation over its own theory first:
+    Gower St fiducial mean / Flagship 2 (band: Gower error of mean (+) one-realisation scatter as FS2 variance proxy)
+    and Gower FLAMINGO twin / FLAMINGO L2.8 mean (band: twin one-realisation scatter from the fiducial ensemble (+)
+    L2.8 lightcone scatter / sqrt 8); twin / L1 m9 + inverted-phase pair mean as cross-check."""
+    import matplotlib.pyplot as plt
+    d, idx = load()
+    load_noise_cal(sample)
+    ell = ell_broad(d['ell'])
+    by = {r['name']: r for r in idx['rows'] if r['sample'] == sample}
+    large = [r for n, r in by.items() if n.startswith('fid_') and n.endswith('_big')]
+    l28 = [r for n, r in by.items() if n.startswith('flam_L2p8_m9_DMO')]
+    fig, ax = plt.subplots(1, 4, figsize=(7.1, 2.1), sharey=True, gridspec_kw=dict(wspace=0.07))
+    out = {}
+    for b in range(4):
+        a = ax[b]
+        L = np.array([resid_broad(d, r, b, REF, True) for r in large])
+        mu, sd = L.mean(0), L.std(0, ddof=1)
+        F = resid_broad(d, by['fs2'], b, REF)
+        q = mu/F; e = np.sqrt(sd**2/len(L) + sd**2)/mu
+        a.fill_between(ell, 100*(q*(1 - e) - 1), 100*(q*(1 + e) - 1), color=SUITE['fs2'][1], alpha=0.25, lw=0)
+        a.plot(ell, 100*(q - 1), color=SUITE['fs2'][1], lw=1.4, marker='o', ms=2, label='Gower St fiducial / Flagship 2')
+        tw = resid_broad(d, by['twin_Flamingo_big'], b, REF, False)
+        G = np.array([resid_broad(d, r, b, REF) for r in l28])
+        p = tw/G.mean(0); ep = np.sqrt(sd**2 + G.var(0, ddof=1)/len(G))/mu
+        a.fill_between(ell, 100*(p*(1 - ep) - 1), 100*(p*(1 + ep) - 1), color=SUITE['l28'][1], alpha=0.25, lw=0)
+        a.plot(ell, 100*(p - 1), color=SUITE['l28'][1], lw=1.4, label='Gower St twin / FLAMINGO L2.8 (8 lc)')
+        pr = np.mean([resid_broad(d, by[n], b, REF) for n in L1PAIR], 0)
+        a.plot(ell, 100*(tw/pr - 1), color=SUITE['l28'][1], lw=1.0, ls='--', label='Gower St twin / FLAMINGO L1 m9 pair')
+        out[f'bin{b + 1}'] = dict(gower_over_fs2=(100*(q - 1)).round(2).tolist(), sig_fs2=(100*e).round(2).tolist(),
+                                  twin_over_l28=(100*(p - 1)).round(2).tolist(), sig_l28=(100*ep).round(2).tolist(),
+                                  twin_over_l1pair=(100*(tw/pr - 1)).round(2).tolist())
+        a.set_title(f'bin {b + 1}', fontsize=8); a.set_xlabel(r'$\ell$')
+        a.set_xscale('log'); a.set_xlim(30, 2048); a.set_ylim(-6, 6)
+        a.axhspan(-2, 2, color='0.95', zorder=0, lw=0); a.axhspan(-1, 1, color='0.88', zorder=0, lw=0)
+        a.axhline(0, color='0.4', lw=0.5, zorder=0)
+        a.tick_params(direction='in', which='both', top=True, right=True, labelsize=7)
+    ax[0].set_ylabel('double ratio $-1$ [%]')
+    h, l = ax[0].get_legend_handles_labels()
+    fig.legend(h, l, loc='upper center', bbox_to_anchor=(0.5, -0.02), ncol=3, fontsize=6.8, frameon=False)
+    fig._nbval_files = _save(fig, fname, sample, idx)
+    res, _ = _paths()
+    (res.parent/f'direct_ratios_{sample}.json').write_text(json.dumps(dict(ell=ell.round(1).tolist(), **out), indent=1))
+    return fig
