@@ -20,6 +20,8 @@ ensemble (<c><infer_suffix>: npe_k*.pt, context_norm.npz, theta_norm.npz):
   report  mean over r, single-realisation scatter, error of the mean; the compressed-Fisher prediction for the same D_r
           (707-simulation template tpl_<S>_clean.npz, families of the compression; sec_ab_707.Est) for comparison.
   check   base summaries vs the stored summaries.npy of the same rows (max abs difference; must be ~0).
+  caveats the prior box uses the (Om, s8) labels of all archive rows incl. test/fid (labels only); npe_val was used for
+          early stopping of the NPE, so its rows are not strictly out-of-sample.
 Results are labelled with the run's 'status' from the config; only a run with status 'production' and frozen=true is
 a production validation.  Anything else is a network-response diagnostic.
 usage: production_injection.py RUN SAMPLE [--ns 400] -> <out_dir>/inject_<RUN>_<S>.json"""
@@ -137,7 +139,9 @@ def main():
         return apply, cfg
 
     P = np.load(ROOT/'features'/'params.npz', allow_pickle=True)
-    T = P['G'][..., :2].reshape(-1, 2)                      # prior box only (min/max over all rows; no row is used)
+    # prior box: min/max of the (Om, s8) LABELS over ALL archive rows, test and fid included (labels only; no test/fid
+    # feature is read).  Same disclosure as template/sec5_build.py.
+    T = P['G'][..., :2].reshape(-1, 2)
     lo, hi = T.min(0), T.max(0)
 
     def posterior(inf, C):
