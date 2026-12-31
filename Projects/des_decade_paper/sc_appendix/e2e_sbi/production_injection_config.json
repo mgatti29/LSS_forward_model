@@ -1,0 +1,29 @@
+{
+ "_doc": "Configuration of production_injection.py (2026-12-31). Only a run with status 'production' and frozen true is an end-to-end production validation; every other run is a network-response diagnostic. Residual sets: T2 (Test 2, Wiener replacement, truth known), RC (real catalogues, noise only), T1/T3/FL (MTNG mapped to the production vector: approximate), T1s/T3s/FLs (survey-matched MTNG, no mapping; produced by the survey-matched MTNG campaign once approved).",
+ "plan31": "/pscratch/sd/m/mgatti/sc_appendix_tmp/plan31",
+ "survey_mtng": "/pscratch/sd/m/mgatti/sc_appendix_tmp/mtng_survey/resid",
+ "out_dir": "/pscratch/sd/m/mgatti/sc_appendix_tmp/plan31/e2e_prod",
+ "runs": {
+  "historical_v1": {
+   "status": "diagnostic: historical-SC-trained exploratory networks (sbi_methods v1), not lpor_v2",
+   "frozen": false,
+   "sbim_root": "/global/cfs/cdirs/m5099/des_decade_run_outputs/sbi_methods/v1",
+   "sbim_code": "/pscratch/sd/m/mgatti/lfm_sc_lpor_batched/Projects/des_decade_run/sbi_methods",
+   "compressions": ["{S}__mom2__mixed__vmim__cos_k4", "{S}__mom2+mom3+peaks+pdf+minkowski__mixed__vmim__cos_k4__pca96"],
+   "infer_suffix": "__npe_mixed_K3",
+   "residual_sources": ["resid", "map", "survey"],
+   "residual_sets": ["T2|", "RC|", "T1|frac", "T3|frac", "FL|frac", "T1s|", "T3s|", "FLs|"]
+  },
+  "production_lpor_v2": {
+   "status": "production",
+   "frozen": false,
+   "_todo": "fill sbim_root / compressions / infer_suffix when the lpor_v2 archive is measured and the final compressions + NPE ensembles are trained and frozen; then set frozen true. The networks must be trained on the lpor_v2 (des_decade_v0.4) archive with the production SC prior (config/sc_priors.json).",
+   "sbim_root": "TBD",
+   "sbim_code": "/pscratch/sd/m/mgatti/lfm_sc_lpor_batched/Projects/des_decade_run/sbi_methods",
+   "compressions": [],
+   "infer_suffix": "TBD",
+   "residual_sources": ["resid", "survey"],
+   "residual_sets": ["T2|", "RC|", "T1s|", "T3s|", "FLs|"]
+  }
+ }
+}
