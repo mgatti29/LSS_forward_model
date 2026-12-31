@@ -56,10 +56,12 @@ LEGACY_NERSC = 'pre-portable NERSC run (2026-12-29, nbval_measure before nbval_c
 def load(p):
     d = np.load(p, allow_pickle=False)
     meta = json.loads(str(d['meta']))
-    if 'conventions_sha' not in meta:                 # first NERSC outputs: identical settings, not yet stamped
+    if meta.get('import_') == 'hypatia_production':  # nbval_import_hypatia.py: production C_l, own n(z), no z_cut
+        assert meta.get('conventions_note'), p
+    elif 'conventions_sha' not in meta:               # first NERSC outputs: identical settings, not yet stamped
         assert (meta['nside'], meta['lmax'], meta['zcut'], meta['partition']) == (1024, 2048, 3.05, 'restrict'), p
         meta['conventions_sha'] = measure_sha(); meta['conventions_note'] = LEGACY_NERSC
-    if meta['conventions_sha'] != measure_sha():
+    if meta.get('import_') != 'hypatia_production' and meta['conventions_sha'] != measure_sha():
         raise SystemExit(f'{p}: measured with conventions {meta.get("conventions")} (sha {meta["conventions_sha"]}), '
                          f'this code has {measure_conventions()} (sha {measure_sha()})')
     samples = sorted({k.split('__')[0] for k in d.files if '__' in k})
@@ -69,6 +71,8 @@ def load(p):
 
 def measured(meta, r):
     f = meta['nu']['f_cb']
+    if 'cl_tot' in r:                                 # Hypatia production C_l of the lensing source as used
+        return r['cl_tot'], (f*f if meta['nu_mode'] == 'cb_recnu' else 1.0)
     if 'cl_nu' in r:
         return f*f*r['cl_cb'] + f*(r['cl_cbnu'] + np.swapaxes(r['cl_cbnu'], 0, 1)) + r['cl_nu'], f*f
     return r['cl_cb'], 1.0
@@ -214,10 +218,13 @@ def main():
             cl_meas, noise_fac = measured(meta, r)
             A = r['A']
             lkey = hashlib.md5(np.round(A, 12).tobytes() + ckey.encode() + np.asarray(meta['z_near']).tobytes()
+                               + (np.asarray(r['nz']).tobytes() if 'nz' in r else b'')
                                + s.encode() + meta['kind'].encode()).hexdigest()
             if lkey not in thcache:
                 nz = None
-                if s in ('DESY6', 'NGC'):
+                if 'nz' in r:                             # the run's own n(z) (Hypatia production imports)
+                    nz = [(np.asarray(r['nz_z']), np.asarray(r['nz'])[a]) for a in range(A.shape[0])]
+                elif s in ('DESY6', 'NGC'):
                     (z, n), = nbval_nz.load(cfg, [s])[0].values()
                     nz = [(np.asarray(z), np.asarray(n)[a]) for a in range(A.shape[0])]
                 t0 = time.time()
