@@ -110,6 +110,17 @@ conventions differ.
 `|cont|<backend>:const`. `results<tag>/index.json` holds one row per run and sample, with the extrapolation fractions,
 domain errors, conventions and provenance.
 
+## TF vs CLASS neutrino treatment (`nbval_tf_growth.py`)
+
+TF runs (transfer-function mode: z = 0 total-matter spectrum back-scaled with an all-cold growth, every particle cold)
+and CLASS runs (cdm+b particles + linear neutrinos) are both compared with massive-neutrino theory normalised to the
+same total-matter sigma_8(z = 0). `nbval_tf_growth.py` predicts, per run and tomographic pair, the expected TF/CLASS
+C_l ratio from (i) the all-cold growth history and (ii) nonlinear clustering of neutrinos treated as cold particles
+(halofit on the total vs cb linear amplitude), and writes `tf_growth/` and `results_hypgr/` (TF theory x ratio).
+`nbval_cosmo_figures.py --growth` compares measured and expected TF/CLASS offsets (`nbody_cosmo_tfgrowth_<sample>`,
+`cosmo_tfgrowth_<sample>_<band>.json`). The cosmological labels are never modified. The earlier sigma8_cb relabelling
+test (`--relabel`) is kept only to measure the per-run response d ln C / d ln A_s.
+
 ## NERSC
 
 ```
