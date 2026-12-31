@@ -88,8 +88,10 @@ def pairs_of(nb=4):
     return [(a, b) for a in range(nb) for b in range(a, nb)]
 
 
-def collect(sample):
-    """Fiducial statistics (base), derivative boxes (base) and every extra (Hypatia) run, per backend x pair."""
+def collect(sample, relabel=False):
+    """Fiducial statistics (base), derivative boxes (base) and every extra (Hypatia) run, per backend x pair.
+    relabel=True: TF runs are taken from results_hyprl (theory at the HYPOTHESIS sigma8_cb = dSigma8, see
+    nbval_import_hypatia.py --relabel cb) instead of results_hyp; CLASS runs and derivative boxes unchanged."""
     F.OPT['tag'] = OPTS['base']
     F.load_noise_cal(sample)
     d0, idx0, res0 = _load(OPTS['base'])
@@ -112,7 +114,7 @@ def collect(sample):
                                                      float(np.std([band_mean(x, ix) for x in R], ddof=1)))
                                                  for k, ix, _ in BANDS})
     sources = [(d0, [r for r in rows0 if r['name'].startswith('der_')])]
-    for tag in OPTS['extra']:
+    for tag in tuple(OPTS['extra']) + (('_hyprl',) if relabel else ()):
         d1, idx1, _ = _load(tag)
         if d1 is not None:
             sources.append((d1, [r for r in idx1['rows'] if r['sample'] == sample and r['kind'] == 'gower'
@@ -137,6 +139,10 @@ def collect(sample):
                 if all(f'{be}|{a}{a}' in e['resid'] for a in range(4)):
                     e['resid'][f'{be}|autoavg'] = np.mean([e['resid'][f'{be}|{a}{a}'] for a in range(4)], 0).tolist()
             out['runs'].append(e)
+    if relabel:
+        rl = {e['name'][len('hyprl_'):] for e in out['runs'] if e['name'].startswith('hyprl_')}
+        out['runs'] = [e for e in out['runs'] if not (e['name'].startswith('hyp_') and e['name'][4:] in rl)]
+        out['relabelled'] = sorted(rl)
     cfile.write_text(json.dumps(cache, indent=1))
     ell = F.ell_broad(d0['ell'])
     return ell, out
@@ -386,6 +392,252 @@ def fig_cosmo_trends(sample='DESY6', fname='nbody_cosmo_trends', band='l750_2048
     return files
 
 
+def _key_run(e):
+    return e['name'].split('_', 1)[1] if e['name'].startswith(('hyp_', 'hyprl_')) else e['name']
+
+
+def tf_nu_split(name, cache):
+    """TF run: 2 ln(sigma8_3deg / sigma8_TF) at the theory A_s (GokuEmu-W sees only Sigma m_nu: 3 degenerate species
+    assumed) and ln(A_s ratio) of the relabelled theory (hyprl / hyp).  Cached in results_v2/sigma8_cache.json."""
+    workdir = F._paths()[0].parent
+    k = 'nusplit|' + name
+    if k not in cache:
+        import camb
+        import nbval_theory as T
+        tc = json.loads(str(np.load(workdir/'out'/f'hyp_{name}.npz')['meta']))['theory_cosmo']
+        trl = json.loads(str(np.load(workdir/'out'/f'hyprl_{name}.npz')['meta']))['theory_cosmo']
+        s1 = camb.get_results(T.camb_params(tc, kmax=10.)).get_sigma8_0()
+        s3 = camb.get_results(T.camb_params(dict(tc, nu=dict(masses=[tc['m_nu']/3]*3)), kmax=10.)).get_sigma8_0()
+        cache[k] = dict(two_ln_3deg_over_TF=float(2*np.log(s3/s1)), ln_As_relabel=float(np.log(trl['As']/tc['As'])))
+    return cache[k]
+
+
+def relabel_diagnostics(before, after, band):
+    """Numbers behind fig_relabel (offsets from the derivative baseline, fractions):
+      groups   per backend x state: TF / CLASS means (Hypatia runs inside that backend)
+      common   TF runs inside both EE2 and GokuEmu-W: EE2 (exact TF linear: CAMB 1 massive + N_ur), GokuEmu-W, and
+               GokuEmu-W with its TF neutrino-convention bias removed: residual raised by r * 2 ln(s8_3deg/s8_TF),
+               r = d ln C_th / d ln A_s measured per run from the relabelling itself
+      joint    GokuEmu-W joint fit (Omega_m, sigma8, w0, wa, m_nu, TF flag) over TF + CLASS, before / after, raw and
+               with the convention fix."""
+    ix = dict((k, i) for k, i, _ in BANDS)[band]
+    res0 = F._paths()[0].parent/('results' + OPTS['base'])
+    cfile = res0/'sigma8_cache.json'
+    cache = json.loads(cfile.read_text()) if cfile.exists() else {}
+    hb = {_key_run(e): e for e in before['runs'] if not is_deriv(e)}
+    ha = {_key_run(e): e for e in after['runs'] if not is_deriv(e)}
+    bl, sig = {}, {}
+    for be, _ in BACKENDS:
+        key = f'{be}|autoavg'
+        b_ = baseline(before, key, ix)
+        bl[be] = b_[0] if b_ is not None else 0.
+        sig[be] = before['fid'][key]['band'][band][1]
+    val = {}                         # (run, backend) -> dict(state -> offset)
+    for k, e in hb.items():
+        for be, _ in BACKENDS:
+            key = f'{be}|autoavg'
+            if key not in e['resid']:
+                continue
+            b = band_mean(e['resid'][key], ix)
+            if e['group'][1] != 'TF':
+                val[k, be] = dict(before=b - bl[be], after=b - bl[be], before_conv=b - bl[be], after_conv=b - bl[be])
+                continue
+            a = band_mean(ha[k]['resid'][key], ix)
+            ns = tf_nu_split(k, cache)
+            r = -(np.log1p(a) - np.log1p(b))/ns['ln_As_relabel']
+            d = dict(before=b - bl[be], after=a - bl[be], resp=r)
+            c = r*ns['two_ln_3deg_over_TF'] if be.startswith('goku') else 0.
+            d['before_conv'] = (1 + b)*np.exp(c) - 1 - bl[be]
+            d['after_conv'] = (1 + a)*np.exp(c) - 1 - bl[be]
+            val[k, be] = d
+    cfile.write_text(json.dumps(cache, indent=1))
+    st4 = ('before', 'after', 'before_conv', 'after_conv')
+
+    def stat(v):
+        v = np.array(v)
+        return dict(n=len(v), mean=float(v.mean()), sem=float(v.std(ddof=1)/np.sqrt(len(v))) if len(v) > 1 else None)
+    D = dict(band=band, baseline=bl, groups={}, common={}, joint={})
+    for be, _ in BACKENDS:
+        for g in ('TF', 'CLASS'):
+            ks = [k for k in hb if (k, be) in val and hb[k]['group'][1] == g]
+            if ks:
+                D['groups'][f'{be}|{g}'] = {st: stat([val[k, be][st] for k in ks]) for st in st4}
+    com = [k for k in hb if hb[k]['group'][1] == 'TF' and all((k, be) in val for be, _ in BACKENDS)]
+    D['common']['runs'] = com
+    if len(com) > 1:
+        for be, _ in BACKENDS:
+            D['common'][be] = {st: stat([val[k, be][st] for k in com]) for st in st4}
+            x = np.array([hb[k]['pars']['m_nu'] for k in com])
+            for st in st4:
+                y = np.array([val[k, be][st] for k in com])
+                sl, er = _wfit(x, y, sig[be])
+                D['common'][be][st]['m_nu_slope'] = [sl, er]
+    be = BACKENDS[1][0]
+    ks = [k for k in hb if (k, be) in val]
+    if len(ks) >= 10:
+        for st in st4:
+            y = np.array([val[k, be][st] for k in ks])
+            X = np.array([[hb[k]['pars']['Omega_m'],
+                           (ha[k] if st.startswith('after') and k in ha else hb[k])['pars']['sigma8'],
+                           hb[k]['pars']['w0'], hb[k]['pars']['wa'], hb[k]['pars']['m_nu'],
+                           float(hb[k]['group'][1] == 'TF')] for k in ks])
+            A = np.hstack([np.ones((len(y), 1)), X - X.mean(0)])
+            cov = np.linalg.pinv(A.T @ A)*sig[be]**2
+            beta = cov @ A.T @ y/sig[be]**2
+            D['joint'][st] = dict(coef={n: [float(beta[i + 1]), float(np.sqrt(cov[i + 1, i + 1]))] for i, n in
+                                        enumerate(('Omega_m', 'sigma8', 'w0', 'wa', 'm_nu', 'TF_flag'))},
+                                  chi2=float(np.sum(((y - A @ beta)/sig[be])**2)), dof=int(len(y) - A.shape[1]),
+                                  n=len(y))
+    D['per_run'] = {f'{k}|{be}': v for (k, be), v in val.items()}
+    return D
+
+
+def fig_relabel(sample='DESY6', fname='nbody_cosmo_relabel', band='l750_2048'):
+    """Internal diagnostic of the open TF-normalisation question (HYPOTHESIS, not an adopted relabelling): band
+    residual (mean of the four autos) of every Hypatia run before (TF theory at total-matter sigma8 = dSigma8, as
+    labelled) and after the hypothetical relabelling (TF theory at cold-matter sigma8_cb = dSigma8).  Rows
+    GokuEmu-W / EE2; columns: against sum m_nu, against sigma8 (as labelled -> implied), and group summary (TF, CLASS
+    means; TF-CLASS offset and the joint-fit TF flag and m_nu coefficient) before / after.  CLASS runs and the
+    derivative baseline are identical in both states."""
+    import matplotlib.pyplot as plt
+    from matplotlib.lines import Line2D
+    ix = dict((k, i) for k, i, _ in BANDS)[band]
+    blab = dict((k, l) for k, _, l in BANDS)[band]
+    _, before = collect(sample)
+    _, after = collect(sample, relabel=True)
+    Tb, Ta = trends(before), trends(after)
+    hb = {_key_run(e): e for e in before['runs'] if not is_deriv(e)}
+    ha = {_key_run(e): e for e in after['runs'] if not is_deriv(e)}
+    summ = {}
+    plt.rcParams.update({'font.size': 8, 'axes.linewidth': 0.6})
+    D = relabel_diagnostics(before, after, band)
+    fig, ax = plt.subplots(2, 4, figsize=(7.1, 4.4), gridspec_kw=dict(hspace=0.12, wspace=0.1,
+                                                                        width_ratios=(1, 1, 0.7, 0.9)))
+    for r_, (be, lab) in enumerate(BACKENDS[::-1]):
+        key = f'{be}|autoavg'
+        s = before['fid'][key]['band'][band][1]
+        bl = baseline(before, key, ix)
+        ref = bl[0] if bl is not None else 0.
+        for c_, p in enumerate(('m_nu', 'sigma8')):
+            a = ax[r_, c_]
+            a.axhspan(100*(ref - s), 100*(ref + s), color='0.9', lw=0, zorder=0)
+            a.axhline(100*ref, color='k', ls=':', lw=0.8, zorder=1)
+            a.axhline(0, color='k', lw=0.4)
+            for k, e in hb.items():
+                if key not in e['resid']:
+                    continue
+                col, mk, _ = _style(e)
+                y0 = 100*band_mean(e['resid'][key], ix)
+                x0 = e['pars'][p]
+                if e['group'][1] == 'TF' and k in ha and key in ha[k]['resid']:
+                    y1 = 100*band_mean(ha[k]['resid'][key], ix)
+                    x1 = ha[k]['pars'][p]
+                    a.plot(x0, y0, mk, ms=3.4, mfc='white', mec=col, mew=0.7, alpha=0.7, zorder=2)
+                    a.annotate('', (x1, y1), (x0, y0), arrowprops=dict(arrowstyle='->', color=col, lw=0.5,
+                                                                       alpha=0.7, shrinkA=1.5, shrinkB=1.5))
+                    a.plot(x1, y1, mk, ms=3.6, color=col, zorder=3)
+                else:
+                    a.plot(x0, y0, mk, ms=3.6, color=col, zorder=3)
+            for T_, st, al in ((Tb, 'before', 0.45), (Ta, 'after', 1.)):
+                t = T_.get(f'{key}|{band}|hypatia', {}).get(p)
+                if t:
+                    a.text(0.03, 0.04 + 0.09*(st == 'after'), f'slope {st}: {100*t["slope"]:+.2g}$\\pm${100*t["err"]:.1g} %',
+                           transform=a.transAxes, fontsize=5.6, color='k', alpha=al)
+            a.set_ylim(-5, 2.5)
+            if c_ == 0:
+                a.set_ylabel(f'{lab}: mean of autos [%]', fontsize=7)
+            else:
+                a.tick_params(labelleft=False)
+            if r_ == 1:
+                a.set_xlabel(r'$\Sigma m_\nu$ [eV]' if p == 'm_nu' else r'$\sigma_8$ (labelled $\to$ implied)')
+            else:
+                a.tick_params(labelbottom=False)
+        # group summary
+        a = ax[r_, 2]
+        a.axhspan(100*(ref - s), 100*(ref + s), color='0.9', lw=0, zorder=0)
+        a.axhline(100*ref, color='k', ls=':', lw=0.8)
+        a.axhline(0, color='k', lw=0.4)
+        rows = []
+        for st, T_ in (('before', Tb), ('after', Ta)):
+            for sub, x, col in (('hyp_TF', 0, '#66a61e'), ('hyp_CLASS', 1, '#1b9e77')):
+                t = T_.get(f'{key}|{band}|{sub}')
+                if not t:
+                    continue
+                xx = x + (0.18 if st == 'after' else -0.18)
+                a.errorbar(xx, 100*t['mean'], yerr=100*t['sd_runs']/np.sqrt(t['n']), fmt='D' if sub == 'hyp_TF' else 'o',
+                           ms=4, color=col, mfc=col if st == 'after' else 'white', mew=0.8, capsize=1.5, elinewidth=0.7)
+                rows.append((st, sub, t))
+            j = T_.get(f'{key}|{band}|hypatia', {}).get('joint')
+            summ[f'{be}|{st}'] = dict(
+                groups={sub: dict(n=t['n'], mean=t['mean'], sem_runs=t['sd_runs']/np.sqrt(t['n']),
+                                  offset_from_baseline=t['offset_from_baseline'], sd_runs=t['sd_runs'],
+                                  chi2_about_baseline=t['chi2_about_baseline'], dof=t['dof'],
+                                  m_nu=t.get('m_nu'), sigma8=t.get('sigma8'))
+                        for sb, sub, t in rows if sb == st},
+                hypatia_m_nu=T_.get(f'{key}|{band}|hypatia', {}).get('m_nu'),
+                joint=j, joint_chi2=T_.get(f'{key}|{band}|hypatia', {}).get('joint_chi2'),
+                joint_dof=T_.get(f'{key}|{band}|hypatia', {}).get('joint_dof'))
+            if j and 'TF_flag' in j:
+                a.text(0.03, 0.04 + 0.09*(st == 'after'),
+                       f'TF flag {st}: {100*j["TF_flag"]["coef"]:+.2f}$\\pm${100*j["TF_flag"]["err"]:.2f}',
+                       transform=a.transAxes, fontsize=5.6, alpha=0.45 if st == 'before' else 1.)
+        a.set_xticks([0, 1]); a.set_xticklabels(['TF', 'CLASS']); a.set_xlim(-0.6, 1.6)
+        a.set_ylim(-5, 2.5); a.tick_params(labelleft=False)
+        if r_ == 0:
+            a.tick_params(labelbottom=False)
+    # column 4: TF runs inside both domains (offset from each backend's derivative baseline), and the GokuEmu-W
+    # joint-fit TF flag; open = as labelled, filled = relabelling hypothesis; 'conv' = GokuEmu-W TF
+    # neutrino-convention bias removed
+    for r_, a in enumerate(ax[:, 3]):
+        a.axhline(0, color='k', lw=0.4)
+        if r_ == 0:
+            C = D['common']
+            items = [('EE2', C.get(BACKENDS[0][0]), ('before', 'after'), '#444444'),
+                     ('Goku', C.get(BACKENDS[1][0]), ('before', 'after'), '#999999'),
+                     ('Goku+c', C.get(BACKENDS[1][0]), ('before_conv', 'after_conv'), '#777777')]
+            title = f'TF runs in both domains (n={len(C.get("runs", []))})'
+        else:
+            J = D['joint']
+            items = [('Goku', {k: dict(mean=v['coef']['TF_flag'][0], sem=v['coef']['TF_flag'][1]) for k, v in J.items()},
+                      ('before', 'after'), '#999999'),
+                     ('Goku+c', {k: dict(mean=v['coef']['TF_flag'][0], sem=v['coef']['TF_flag'][1])
+                                     for k, v in J.items()}, ('before_conv', 'after_conv'), '#777777')]
+            title = 'GokuEmu-W joint fit: TF flag'
+        for i, (lab_, d, (sb, sa), col) in enumerate(items):
+            if not d or sb not in d:
+                continue
+            for st, dx, mf in ((sb, -0.15, 'white'), (sa, 0.15, col)):
+                a.errorbar(i + dx, 100*d[st]['mean'], yerr=100*(d[st]['sem'] or 0), fmt='D', ms=4, color=col, mfc=mf,
+                           mew=0.8, capsize=1.5, elinewidth=0.7)
+        a.set_xticks(range(len(items))); a.set_xticklabels([t[0] for t in items], fontsize=6)
+        a.set_xlim(-0.6, len(items) - 0.4); a.set_ylim(-3, 2)
+        a.yaxis.tick_right(); a.tick_params(labelsize=6)
+        a.yaxis.set_label_position('right')
+        a.set_ylabel('offset from derivative baseline [%]', fontsize=6)
+        a.text(0.04, 0.96, title, transform=a.transAxes, fontsize=5.6, va='top')
+    h = [Line2D([], [], color='0.4', marker='D', ls='', ms=3.4, mfc='white', label='TF: labelled $\\sigma_8$ = total (as now)'),
+         Line2D([], [], color='0.4', marker='D', ls='', ms=3.4, label=r'TF: hypothetical $\sigma_{8,\rm cb}$ = dSigma8'),
+         Line2D([], [], color='0.4', marker='o', ls='', ms=3.4, label='CLASS (unchanged)'),
+         Line2D([], [], color='k', ls=':', lw=0.8, label=r'$\Lambda$CDM CLASS derivative-box mean $\pm$ single-run scatter')]
+    h += [Line2D([], [], color=c, marker=m, ls='', ms=3.4, label=g) for (mo, pr), (c, m, g) in GROUP_STYLE.items()
+          if any(tuple(e['group']) == (mo, pr) for e in hb.values())]
+    fig.legend(handles=h, loc='upper center', bbox_to_anchor=(0.5, 0.03), ncol=3, frameon=False, fontsize=6)
+    fig.suptitle(f'{sample}: TF normalisation hypothesis test ({blab}); diagnostic, labels not changed\nGoku+c = GokuEmu-W TF neutrino-convention bias removed', fontsize=7.5, y=1.0)
+    files = F._save(fig, fname, sample, dict(rows=[]))
+    plt.close(fig)
+    workdir = F._paths()[0].parent
+    per_run = {k: dict(group=e['group'], m_nu=e['pars']['m_nu'], sigma8_label=e['pars']['sigma8'],
+                       sigma8_implied=ha.get(k, e)['pars']['sigma8'],
+                       before={be: band_mean(e['resid'][f'{be}|autoavg'], ix) for be, _ in BACKENDS
+                               if f'{be}|autoavg' in e['resid']},
+                       after={be: band_mean(ha[k]['resid'][f'{be}|autoavg'], ix) for be, _ in BACKENDS
+                              if k in ha and f'{be}|autoavg' in ha[k]['resid']}) for k, e in hb.items()}
+    (workdir/f'cosmo_relabel_{sample}_{band}.json').write_text(json.dumps(dict(
+        status='HYPOTHESIS TEST: TF runs evaluated as if normalised to sigma8_cb = dSigma8; labels NOT changed',
+        band=band, relabelled=after.get('relabelled', []), summary=summ, runs=per_run, diagnostics=D), indent=1))
+    return files
+
+
 def _write_json(sample, out, T):
     workdir = F._paths()[0].parent
     (workdir/f'cosmo_trends_{sample}.json').write_text(json.dumps(dict(
@@ -400,9 +652,14 @@ if __name__ == '__main__':
     ap.add_argument('--extra', nargs='*', default=['_hyp'])
     ap.add_argument('--samples', nargs='+', default=['DESY6', 'NGC'])
     ap.add_argument('--provisional', action='store_true')
+    ap.add_argument('--relabel', action='store_true', help='also the TF sigma8_cb hypothesis diagnostic (results_hyprl)')
     a = ap.parse_args()
     OPTS.update(base=a.base, extra=tuple(a.extra))
     F.OPT.update(tag=a.base, provisional=a.provisional)
     for s in a.samples:
         for fn in (fig_cosmo_validation, fig_cosmo_cross, fig_cosmo_trends):
             print(fn(s))
+        if a.relabel:
+            for band in ('l750_2048', 'l300_700'):
+                print(fig_relabel(s, fname='nbody_cosmo_relabel' + ('' if band == 'l750_2048' else '_' + band),
+                                  band=band))

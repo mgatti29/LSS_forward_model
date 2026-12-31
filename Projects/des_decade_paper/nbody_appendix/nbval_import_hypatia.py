@@ -48,7 +48,7 @@ def camb_prod(c):
     return p
 
 
-def theory_cosmo(meta, row):
+def theory_cosmo(meta, row, relabel=None):
     import camb
     import nbval_theory as T
     c = meta['cosmology']
@@ -65,7 +65,20 @@ def theory_cosmo(meta, row):
               As=c['As'], n_s=c['n_s'], w0=c['w0'], wa=c['wa'], m_nu=m, nu=nu, convention=conv)
     s8 = camb.get_results(T.camb_params(tc, kmax=10.)).get_sigma8_0()
     tc['sigma8_theory_at_meta_As'] = float(s8)
-    if conv == 'TF':
+    if conv == 'TF' and relabel == 'cb':
+        # HYPOTHESIS TEST ONLY (not an adopted label): the TF run was normalised so that the linear z=0 sigma_8 of
+        # cold matter (cdm+b, CAMB delta_nonu) equals dSigma8; the total-matter sigma_8 is then lower.
+        r = camb.get_results(T.camb_params(tc, kmax=10.))
+        s8cb = float(r.get_sigmaR(8., hubble_units=True, var1='delta_nonu', var2='delta_nonu')[-1])
+        f = (float(c['sigma_8'])/s8cb)**2
+        tc['As_meta'] = c['As']
+        tc['As'] = c['As']*f
+        tc['As_rescale'] = f
+        tc['sigma8_label'] = float(c['sigma_8'])
+        tc['sigma8_cb_over_tot'] = s8cb/float(s8)
+        tc['sigma8_sim'] = float(s8)*np.sqrt(f)        # implied total-matter sigma_8 under the hypothesis
+        tc['relabel'] = 'sigma8_cb_hypothesis'
+    elif conv == 'TF':
         f = (float(c['sigma_8'])/s8)**2
         tc['As_meta'] = c['As']
         tc['As'] = c['As']*f
@@ -89,10 +102,12 @@ def born_A(meta, s, d):
     return ngal_file @ np.asarray(unit), dev
 
 
-def convert(npz, cat, outdir):
+def convert(npz, cat, outdir, relabel=None):
     mfile = npz.with_name('dmo_cls_nside1024_meta.json')
     meta = json.loads(mfile.read_text())
-    name = f'hyp_{meta["suite"]}_{meta["run"]}'
+    if relabel and meta['nu_lensing_resolution']['convention'] != 'TF':
+        return None
+    name = f'{"hyprl" if relabel else "hyp"}_{meta["suite"]}_{meta["run"]}'
     dst = outdir/f'{name}.npz'
     if dst.exists() and dst.stat().st_mtime > max(npz.stat().st_mtime, mfile.stat().st_mtime):
         try:
@@ -102,7 +117,7 @@ def convert(npz, cat, outdir):
             pass
     d = np.load(npz)
     row = cat[(meta['suite'], meta['run'])]
-    tc = theory_cosmo(meta, row)
+    tc = theory_cosmo(meta, row, relabel)
     nbar = (float(row['nGrid'])/float(row['dBoxSize']))**3
     assert abs(float(row['dBoxSize']) - meta['cosmology']['dBoxSize Mpc/h']) < 1e-6
     mode = meta['nu_lensing_mode']
@@ -146,6 +161,11 @@ def convert(npz, cat, outdir):
 
 
 def main():
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--relabel', choices=['cb'], default=None,
+                    help='hypothesis test: TF theory at sigma8_cb = dSigma8, written as out/hyprl_<suite>_<run>.npz')
+    a = ap.parse_args()
     cfg = C.load()
     C.setup_paths(cfg)
     od = Path(C.need(cfg, 'workdir'))/'out'
@@ -153,7 +173,7 @@ def main():
     files = sorted(Path(p) for p in glob.glob(str(od/'runs*'/'run*'/'dmo_cls_nside1024.npz')))
     print(len(files), 'Hypatia files')
     for f in files:
-        r = convert(f, cat, od)
+        r = convert(f, cat, od, a.relabel)
         if r:
             print('converted', *r, flush=True)
 
